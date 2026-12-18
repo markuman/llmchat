@@ -304,19 +304,57 @@ function parseFrame(raw) {
 	}
 }
 
+/**
+ * Splits plain text and Mistral's typed content chunks into display fields.
+ *
+ * @param {string|Array<object>|null} content raw message or delta content
+ * @return {{content: string, reasoning: string}} separated text
+ */
+function contentParts(content) {
+	if (!Array.isArray(content)) {
+		return { content: String(content ?? ''), reasoning: '' }
+	}
+
+	const text = []
+	const reasoning = []
+	for (const block of content) {
+		if (block?.type === 'text') {
+			text.push(String(block.text ?? ''))
+		} else if (block?.type === 'thinking' && Array.isArray(block.thinking)) {
+			for (const inner of block.thinking) {
+				if (inner?.type === 'text') {
+					reasoning.push(String(inner.text ?? ''))
+				}
+			}
+		}
+	}
+
+	return { content: text.join(''), reasoning: reasoning.join('') }
+}
+
+/**
+ * @param {object} delta raw streaming delta or complete message
+ * @return {{content: string, reasoning: string}} normalized delta
+ */
+function parseDelta(delta) {
+	const parts = contentParts(delta.content)
+	// Several backends expose thinking separately instead of inline <think>.
+	// Mistral 5 puts ThinkChunks in content itself; never stringify those objects.
+	const separate = delta.reasoning_content ?? delta.reasoning ?? ''
+
+	return {
+		content: parts.content,
+		reasoning: parts.reasoning + (typeof separate === 'string' ? separate : ''),
+	}
+}
+
 function deltaOf(chunk) {
 	const choice = chunk?.choices?.[0]
 	if (!choice) {
 		return { content: '', reasoning: '' }
 	}
 
-	const delta = choice.delta ?? choice.message ?? {}
-
-	return {
-		content: delta.content ?? '',
-		// several backends expose thinking separately instead of inline <think>
-		reasoning: delta.reasoning_content ?? delta.reasoning ?? '',
-	}
+	return parseDelta(choice.delta ?? choice.message ?? {})
 }
 
 /**
@@ -354,12 +392,11 @@ export async function streamCompletion({ connection, profile, messages, tools, o
 	if (!stream || !response.body) {
 		const payload = await response.json()
 		const message = payload?.choices?.[0]?.message ?? {}
-		const content = message.content ?? ''
-		const reasoning = message.reasoning_content ?? message.reasoning ?? ''
+		const { content, reasoning } = parseDelta(message)
 		const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : []
 		const finishReason = payload?.choices?.[0]?.finish_reason ?? null
 
-		if (content) {
+		if (content || reasoning) {
 			onDelta?.({ content, reasoning })
 		}
 

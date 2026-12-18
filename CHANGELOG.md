@@ -5,6 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+## 3.2.1 – 2026-12-18
+
+### Fixed
+- **Mistral 5 reasoning output.** Streaming and non-streaming responses now split Mistral's
+  `thinking` and `text` content chunks correctly. Reasoning appears in the collapsible reasoning
+  block instead of filling answers with repeated `[object Object]` strings.
+
 ## 3.2.0 – 2026-12-18
 
 ### Added
