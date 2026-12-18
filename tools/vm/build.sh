@@ -255,7 +255,8 @@ mkdir -p "$out/sdk/$sdk_hash"
 cp -a dist/. "$out/sdk/$sdk_hash/"
 printf 'sdk content hash: %s\n' "$sdk_hash"
 
-python3 "$tools/legal.py" notices --tools-dir "$tools" --unkernel-src "$src" \
+LLMCHAT_VERSION="$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' "$project/appinfo/info.xml")" \
+    python3 "$tools/legal.py" notices --tools-dir "$tools" --unkernel-src "$src" \
     --base-root "$src/vendor/build/initramfs/base-root" \
     --image-root "$src/vendor/build/distro/kwroot-root" \
     --output-dir "$out/notices"

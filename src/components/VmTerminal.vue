@@ -11,13 +11,14 @@
 
 <script>
 import { FitAddon } from '@xterm/addon-fit'
-import { Terminal } from 'xterm'
+import { Terminal } from '@xterm/xterm'
 import { useVmStore } from '../store/vm.js'
 
-import 'xterm/css/xterm.css'
+import '@xterm/xterm/css/xterm.css'
 
 const MAX_LOG_BYTES = 2 * 1024 * 1024
 const MAX_LOG_LINES = 5000
+const MAX_OUTPUT_QUEUE_BYTES = 2 * 1024 * 1024
 const encoder = new TextEncoder()
 
 /**
@@ -67,16 +68,20 @@ export default {
 	data() {
 		return {
 			sessionId: null,
+			outputDroppedBytes: 0,
+			outputDroppedChunks: 0,
 		}
 	},
 
 	computed: {
+		// A settings change requiring a restart is not a permission revocation.
+		// Keep the display and its downloadable log until rights or generation end.
 		hasVmAccess() {
-			return this.vm.canUseVm(this.profile) && !this.vm.restart_required
+			return this.vm.canUseVm(this.profile)
 		},
 
 		shouldRun() {
-			return this.active && this.hasVmAccess
+			return this.active && this.hasVmAccess && !this.vm.restart_required
 		},
 	},
 
@@ -117,14 +122,34 @@ export default {
 			if (['ended', 'error', 'closed'].includes(status)) {
 				this.detach()
 				this.sessionId = null
+				this.sessionGeneration = null
 				this.opening = null
 				return
 			}
 			this.syncTerminal()
 		},
 
-		'vm.generation': function() {
-			this.syncTerminal()
+		'vm.generation': function(generation, oldGeneration) {
+			if (generation === oldGeneration) {
+				return
+			}
+			// Lazy boot advances the generation while openTerminal is pending.
+			// That operation and its reset event own this transition.
+			if (this.opening) {
+				this.syncTerminal()
+				return
+			}
+			const hasSensitiveSession = Boolean(this.sessionId || this.logBuffer || this.outputQueueBytes)
+			if (hasSensitiveSession && this.sessionGeneration !== generation) {
+				this.resetTerminal()
+				this.syncTerminal()
+				return
+			}
+			// A restored reset event has already cleared the old buffers and
+			// scheduled reattachment. Do not reset or focus that session twice.
+			if (!hasSensitiveSession) {
+				this.syncTerminal()
+			}
 		},
 	},
 
@@ -140,12 +165,19 @@ export default {
 		this.replayTimer = null
 		this.opening = null
 		this.epoch = 0
+		this.sessionGeneration = null
 		this.destroyed = false
 		this.logBuffer = ''
 		this.logBytes = 0
 		this.logProfileId = null
 		this.lastSize = ''
 		this.inputChain = Promise.resolve()
+		// One xterm write is in flight; its bytes count towards the same cap as
+		// the waiting chunks. Callbacks carry a token so invalidated writes cannot
+		// append output or disturb a newer queue.
+		this.outputQueue = []
+		this.outputQueueBytes = 0
+		this.outputWrite = null
 	},
 
 	mounted() {
@@ -160,6 +192,7 @@ export default {
 		clearTimeout(this.replayTimer)
 		this.replayTimer = null
 		this.inputChain = Promise.resolve()
+		this.clearSensitiveBuffers()
 		this.clear()
 		this.disposeTerminal()
 		if (this.resizeFrame !== null) {
@@ -198,6 +231,7 @@ export default {
 		},
 
 		disposeTerminal() {
+			this.clearOutputQueue()
 			this.inputDisposable?.dispose()
 			this.inputDisposable = null
 			this.xterm?.dispose()
@@ -229,8 +263,14 @@ export default {
 			this.logBytes = byteLength(this.logBuffer)
 		},
 
+		// Clear only the visible terminal. The independent log and activity stay
+		// available for download until a reset or revocation explicitly erases them.
 		clear() {
 			this.xterm?.clear()
+		},
+
+		clearSensitiveBuffers() {
+			this.clearOutputQueue()
 			this.logBuffer = ''
 			this.logBytes = 0
 			this.logProfileId = null
@@ -242,25 +282,126 @@ export default {
 			return this.hasVmAccess ? this.logBuffer : ''
 		},
 
+		clearOutputQueue() {
+			// Dropping the token is intentional: an old xterm callback may still
+			// arrive after reset/revoke, but must not touch the new queue or log.
+			this.outputQueue = []
+			this.outputQueueBytes = 0
+			this.outputWrite = null
+		},
+
+		outputItemCurrent(item) {
+			return !this.destroyed && item.epoch === this.epoch
+				&& item.sessionId === this.sessionId
+				&& item.profileId === (this.profile?.id ?? null)
+				&& this.hasVmAccess
+		},
+
+		dropOutput(bytes) {
+			// Backpressure policy: keep accepted chunks in order and drop the
+			// newest incoming chunk whole, rather than splitting UTF-8/ANSI data.
+			this.outputDroppedBytes += bytes
+			this.outputDroppedChunks += 1
+			const message = `Terminal output queue full (2 MiB); newest chunk dropped. Total dropped: ${this.outputDroppedChunks} chunks, ${this.outputDroppedBytes} bytes.`
+			this.vm.setTerminalError(message)
+		},
+
+		enqueueOutput(text) {
+			if (!text || !this.xterm || !this.hasVmAccess || this.destroyed) {
+				return
+			}
+			const bytes = byteLength(text)
+			if (bytes > MAX_OUTPUT_QUEUE_BYTES - this.outputQueueBytes) {
+				this.dropOutput(bytes)
+				return
+			}
+			this.outputQueue.push({
+				text,
+				bytes,
+				epoch: this.epoch,
+				sessionId: this.sessionId,
+				profileId: this.profile?.id ?? null,
+			})
+			this.outputQueueBytes += bytes
+			this.flushOutput()
+		},
+
+		flushOutput() {
+			if (this.outputWrite) {
+				return
+			}
+			// Remove invalidated entries without recursion; normally detach has
+			// already emptied the queue, but this also covers direct state changes.
+			while (this.outputQueue.length > 0 && !this.outputItemCurrent(this.outputQueue[0])) {
+				this.outputQueueBytes -= this.outputQueue.shift().bytes
+			}
+			const item = this.outputQueue[0]
+			if (!item || !this.xterm) {
+				return
+			}
+			const write = { item }
+			this.outputWrite = write
+			const finished = () => {
+				if (this.outputWrite !== write) {
+					return
+				}
+				this.outputWrite = null
+				if (this.outputQueue[0] !== item) {
+					return
+				}
+				this.outputQueue.shift()
+				this.outputQueueBytes -= item.bytes
+				// xterm's callback is the commit point for both display and log.
+				if (this.outputItemCurrent(item)) {
+					this.appendLog(item.text)
+				}
+				this.flushOutput()
+			}
+			try {
+				this.xterm.write(item.text, finished)
+			} catch (error) {
+				if (this.outputWrite !== write) {
+					return
+				}
+				this.outputWrite = null
+				if (this.outputQueue[0] === item) {
+					this.outputQueue.shift()
+					this.outputQueueBytes -= item.bytes
+				}
+				this.vm.setTerminalError(error.message)
+				this.flushOutput()
+			}
+		},
+
 		detach() {
 			// Invalidate callbacks even when a service calls one after unsubscribe.
 			this.epoch += 1
+			this.clearOutputQueue()
 			const unsubscribe = this.unsubscribe
 			this.unsubscribe = null
 			unsubscribe?.()
 		},
 
-		revokeTerminal() {
-			// Invalidate pending opens as well as the current subscription. Merely
-			// setting active=false (dock/tab) never comes through this method.
+		resetTerminal() {
+			// Generation resets erase old output but do not revoke the profile or
+			// close the dock. The next sync may explicitly open a fresh pty.
 			this.opening = null
 			this.detach()
 			clearTimeout(this.replayTimer)
 			this.replayTimer = null
 			this.sessionId = null
+			this.sessionGeneration = null
 			this.lastSize = ''
 			this.inputChain = Promise.resolve()
+			this.xterm?.reset()
+			this.clearSensitiveBuffers()
 			this.clear()
+		},
+
+		revokeTerminal() {
+			// Invalidate pending opens as well as the current subscription. Merely
+			// setting active=false (dock/tab) never comes through this method.
+			this.resetTerminal()
 			this.disposeTerminal()
 			this.vm.closeDock()
 		},
@@ -269,22 +410,24 @@ export default {
 			this.detach()
 			const epoch = this.epoch
 			const profileId = this.profile?.id ?? null
+			this.sessionGeneration = this.vm.generation
 			const unsubscribe = this.vm.subscribeTerminal(sessionId, (event) => {
 				if (epoch !== this.epoch || this.sessionId !== sessionId || !this.hasVmAccess
 					|| (this.profile?.id ?? null) !== profileId) {
 					return
 				}
 				if (event.type === 'chunk') {
-					this.xterm?.write(event.text ?? '')
-					this.appendLog(event.text ?? '')
+					this.enqueueOutput(event.text ?? '')
 				}
 				if (event.type === 'reset') {
 					this.detach()
 					this.xterm?.reset()
+					this.clearSensitiveBuffers()
 					this.clear()
 					this.lastSize = ''
 					const resetEpoch = this.epoch
 					if (event.restored) {
+						this.sessionGeneration = this.vm.generation
 						clearTimeout(this.replayTimer)
 						this.replayTimer = setTimeout(() => {
 							this.replayTimer = null
@@ -295,6 +438,7 @@ export default {
 						}, 0)
 					} else {
 						this.sessionId = null
+						this.sessionGeneration = null
 					}
 				}
 			}, this.profile)
@@ -332,7 +476,6 @@ export default {
 						this.sessionId = null
 					}
 				}
-				this.focusTerminal()
 				return
 			}
 			if (this.opening || !['idle', 'ready', 'running'].includes(this.vm.status)) {
@@ -354,16 +497,15 @@ export default {
 				}
 				this.sessionId = terminal.clientSessionId
 				this.lastSize = `${terminal.cols}x${terminal.rows}`
+				// Clear stale open errors before subscribing: synchronous replay can
+				// already report backpressure and must not have that error erased.
+				this.vm.setTerminalError(null)
 				this.attach(this.sessionId)
-				if (this.sessionId === terminal.clientSessionId) {
-					this.vm.setTerminalError(null)
-				}
 				await this.$nextTick()
 				if (this.destroyed || this.opening !== operation || !this.shouldRun) {
 					return
 				}
 				this.fit()
-				this.focusTerminal()
 			} catch (error) {
 				if (!this.destroyed && this.opening === operation && this.shouldRun
 					&& (this.profile?.id ?? null) === profileId) {

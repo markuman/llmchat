@@ -18,6 +18,7 @@ import tarfile
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 TOOLS = Path(__file__).resolve().parent
@@ -525,7 +526,7 @@ class CorrespondingSourceTests(unittest.TestCase):
         self.assertFalse(out.exists())
 
 
-def release_files(source_contents=None):
+def release_fixture(source_contents=None):
     version = content_hash(SDK_CONTENT)
     worker = "vmWorker-a1B2_c3.js"
     files = {
@@ -566,12 +567,17 @@ def release_files(source_contents=None):
     source = file_entry("corresponding-source.tar.gz", source_data)
     source_manifest = file_entry("corresponding-source-manifest.json", source_manifest_data)
     for item, data in ((kernel, kernel_data), (image, image_data), (template, template_data),
-                       (notices, notices_data), (source, source_data), (source_manifest, source_manifest_data)):
+                       (notices, notices_data)):
         files[f"assets/vm/{item['file']}"] = data
+    sidecars = {
+        "corresponding-source.tar.gz": source_data,
+        "corresponding-source-manifest.json": source_manifest_data,
+    }
 
     value = {
         "manifest_version": 1,
         "disk_format": "r4",
+        "migration": "none",
         "sdk_module": sdk_module_asset(sdk_files),
         "sdk_files": sdk_files,
         "kernel": kernel,
@@ -586,10 +592,18 @@ def release_files(source_contents=None):
             {"role": "corresponding-source", **source},
             {"role": "source-manifest", **source_manifest},
         ],
-        "licenses": {"files": [notices]},
+        "licenses": {
+            "files": [notices],
+            "corresponding_source": source["file"],
+            "source_manifest": source_manifest["file"],
+        },
     }
     files["assets/vm/manifest.json"] = json.dumps(value).encode()
-    return files
+    return files, sidecars
+
+
+def release_files(source_contents=None):
+    return release_fixture(source_contents)[0]
 
 
 def write_release_archive(path, files, root="dir"):
@@ -622,21 +636,32 @@ class ReleaseCheckTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def run_check(self, files, root="dir"):
+    def run_check(self, files, root="dir", sidecars=None):
         write_release_archive(self.archive, files, root)
+        argv = ["release_check.py", str(self.archive), "llmchat", "4.0.0"]
+        if sidecars is None:
+            sidecars = release_fixture()[1]
+        for name in ("corresponding-source.tar.gz", "corresponding-source-manifest.json"):
+            path = self.root / f"llmchat-4.0.0-{name}"
+            path.write_bytes(sidecars[name])
+            argv.append(str(path))
         with contextlib.redirect_stdout(io.StringIO()):
-            release_check.main(["release_check.py", str(self.archive), "llmchat", "4.0.0"])
+            release_check.main(argv)
 
-    def assert_invalid(self, files, match, root="dir"):
+    def assert_invalid(self, files, match, root="dir", sidecars=None):
         with self.assertRaises(ValueError) as caught:
-            self.run_check(files, root)
+            self.run_check(files, root, sidecars)
         self.assertRegex(str(caught.exception), match)
 
     def test_positive_archive_with_top_level_directory(self):
-        files = release_files()
-        self.run_check(files)
+        files, sidecars = release_fixture()
+        self.run_check(files, sidecars=sidecars)
         # Archives without an explicit directory entry remain valid too.
-        self.run_check(files, root=None)
+        self.run_check(files, root=None, sidecars=sidecars)
+
+    def test_sidecar_arguments_are_mandatory(self):
+        with self.assertRaisesRegex(ValueError, "usage:"):
+            release_check.main(["release_check.py", str(self.archive), "llmchat", "4.0.0"])
 
     def test_top_level_regular_file_is_rejected(self):
         self.assert_invalid(release_files(), "must be a directory", root="file")
@@ -644,11 +669,43 @@ class ReleaseCheckTests(unittest.TestCase):
     def test_nested_corresponding_source_secrets_are_rejected(self):
         for name in ("tools-vm/.npmrc", "tools-vm/keys/id_rsa", "tools-vm/config/.env"):
             with self.subTest(name=name):
-                files = release_files({
+                files, sidecars = release_fixture({
                     "tools-vm/build.sh": b"#!/bin/sh\n",
                     name: b"synthetic fixture with consistent outer hashes\n",
                 })
-                self.assert_invalid(files, "secret file in corresponding source")
+                self.assert_invalid(files, "secret file in corresponding source", sidecars=sidecars)
+
+    def test_external_sidecars_are_required_by_build_and_hash_checked(self):
+        files, sidecars = release_fixture()
+        for name in sidecars:
+            files[f"assets/vm/{name}"] = sidecars[name]
+        self.assert_invalid(files, "sidecar must be external", sidecars=sidecars)
+
+        files, sidecars = release_fixture()
+        sidecars["corresponding-source.tar.gz"] += b"tampered\n"
+        self.assert_invalid(files, "external sidecar (size|sha256) mismatch", sidecars=sidecars)
+
+        files, sidecars = release_fixture()
+        sidecars["corresponding-source-manifest.json"] = b'{"complete": true}\n'
+        self.assert_invalid(files, "external sidecar (size|sha256) mismatch", sidecars=sidecars)
+
+    def test_runtime_migration_is_a_release_blocker(self):
+        for value in ("compatible", "kernel-update", "new-root-overlay", "new-disk-format"):
+            with self.subTest(migration=value):
+                files = release_files()
+                manifest = json.loads(files["assets/vm/manifest.json"])
+                manifest["migration"] = value
+                files["assets/vm/manifest.json"] = json.dumps(manifest).encode()
+                self.assert_invalid(files, "runtime migration is not implemented")
+
+    def test_tarball_size_limit_is_hard_and_configurable(self):
+        self.assertEqual(release_check.DEFAULT_TARBALL_MAX_BYTES, 128 * 1024 * 1024)
+        files = release_files()
+        with mock.patch.dict(os.environ, {"TARBALL_MAX_BYTES": "1"}):
+            self.assert_invalid(files, "app tarball is .* limit is 1 bytes")
+        for value in ("", "-1", "many"):
+            with self.subTest(limit=value), mock.patch.dict(os.environ, {"TARBALL_MAX_BYTES": value}):
+                self.assert_invalid(files, "TARBALL_MAX_BYTES must be a non-negative integer")
 
     def test_secret_files_are_rejected(self):
         secrets = (
@@ -736,19 +793,52 @@ class ReleaseCheckTests(unittest.TestCase):
         files["assets/vm/manifest.json"] = json.dumps(value).encode()
         self.assert_invalid(files, "sdk content hash does not match")
 
+    def test_nested_root_names_stay_valid_but_deep_artifact_rules_do_not(self):
+        files = release_files()
+        files.update({
+            "nested/src/keep.txt": b"fixture\n",
+            "nested/node_modules/keep.js": b"fixture\n",
+            "nested/tools/vm/keep.txt": b"fixture\n",
+            "nested/dist/keep.txt": b"fixture\n",
+        })
+        self.run_check(files)
+        for name in ("nested/deep/bundle.map", "nested/deep/archive.tgz"):
+            with self.subTest(name=name):
+                files = release_files()
+                files[name] = b"forbidden at any depth\n"
+                self.assert_invalid(files, "forbidden release artifact")
+
     def test_deployignore_filters_secrets_and_stale_assets(self):
         if shutil.which("rsync") is None:
             self.skipTest("rsync is not installed")
         source = self.root / "source"
         destination = self.root / "destination"
-        files = release_files()
-        for name in (".env", ".env.production", "config/.npmrc", "keys/id_rsa", "certs/app.key",
-                     "certs/app.pem", "config/credentials.json", "config/secrets.json"):
-            files[name] = b"secret\n"
-        files["assets/vmWorker-stale.js"] = b"stale\n"
-        files["assets/old/worker.js"] = b"stale\n"
-        files["assets/vm/unkernel-sdk-test.tgz"] = b"build input\n"
-        files["src/.env.example"] = b"source stays excluded\n"
+        files, sidecars = release_fixture()
+        for name, data in sidecars.items():
+            files[f"assets/vm/{name}"] = data
+        excluded = [
+            ".env", ".env.production", "config/.npmrc", "keys/id_rsa", "certs/app.key",
+            "certs/app.pem", "config/credentials.json", "config/secrets.json",
+            "nested/deep/.env", "nested/deep/id_rsa", "nested/deep/bundle.map",
+            "nested/deep/archive.tgz", "assets/vmWorker-stale.js", "assets/old/worker.js",
+            "assets/vm/unkernel-sdk-test.tgz", "assets/vm/corresponding-source.tar.gz",
+            "assets/vm/corresponding-source-manifest.json", "src/.env.example",
+        ]
+        for name in excluded:
+            files[name] = b"excluded synthetic fixture\n"
+        nested_allowed = {
+            "nested/src/keep.txt": b"nested names are not root build inputs\n",
+            "nested/node_modules/keep.js": b"nested fixture\n",
+            "nested/package.json": b"{}\n",
+            "nested/build-release.sh": b"documentation fixture\n",
+            "nested/tools/vm/keep.txt": b"documentation fixture\n",
+            "nested/assets/vm/keep.txt": b"documentation fixture\n",
+            "nested/img/1-shot.png": b"documentation fixture\n",
+            "nested/dist/keep.txt": b"documentation fixture\n",
+            "nested/deep/.env.example": b"TOKEN=\n",
+            "nested/deep/id_rsa.pub": b"public fixture\n",
+        }
+        files.update(nested_allowed)
         for name, data in files.items():
             path = source / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -758,19 +848,19 @@ class ReleaseCheckTests(unittest.TestCase):
             "rsync", "-a", f"--exclude-from={PROJECT / '.deployignore'}",
             f"{source}/", f"{destination}/",
         ], check=True)
-        deployed = release_files()
-        for name in deployed:
+        for name in (*release_files(), *nested_allowed):
             with self.subTest(legitimate=name):
                 self.assertTrue((destination / name).is_file(), name)
-        for name in (".env", ".env.production", "config/.npmrc", "keys/id_rsa", "certs/app.key",
-                     "certs/app.pem", "config/credentials.json", "config/secrets.json",
-                     "assets/vmWorker-stale.js", "assets/old/worker.js",
-                     "assets/vm/unkernel-sdk-test.tgz", "src/.env.example"):
+        for name in excluded:
             with self.subTest(excluded=name):
                 self.assertFalse((destination / name).exists(), name)
 
 
 class MakefileTests(unittest.TestCase):
+    def test_npm_vm_assets_delegates_to_make(self):
+        package = json.loads((PROJECT / "package.json").read_text())
+        self.assertEqual(package["scripts"]["vm:assets"], "make vm-assets")
+
     def test_dry_run_dependencies_do_not_execute_or_pull_vm_into_normal_build(self):
         for target in ("build", "test", "vm-assets", "deploy", "release"):
             with self.subTest(target=target):
@@ -821,7 +911,7 @@ printf '{}\\n' > "$1/manifest.json"
         return subprocess.run(["make", "--no-print-directory", "vm-assets"], cwd=root,
                               env=env, text=True, capture_output=True)
 
-    def test_vm_assets_initial_opt_in_and_saved_update_history(self):
+    def test_vm_assets_initial_opt_in_and_explicit_update_history(self):
         root = self.vm_make_fixture()
         denied = self.run_vm_make(root)
         self.assertNotEqual(denied.returncode, 0)
@@ -836,11 +926,35 @@ printf '{}\\n' > "$1/manifest.json"
                 root = self.vm_make_fixture(existing=True, verify=1 if reason == "verify" else 0)
                 if reason == "tools-newer":
                     os.utime(root / "assets/vm/manifest.json", (1, 1))
-                result = self.run_vm_make(root)
+                denied = self.run_vm_make(root, {"VM_ALLOW_INITIAL_R4": "1"})
+                self.assertNotEqual(denied.returncode, 0)
+                self.assertIn("PREVIOUS_MANIFEST", denied.stderr)
+                self.assertTrue((root / "assets/vm/manifest.json").is_file())
+                self.assertFalse((root / "build-env").exists())
+
+                previous = root / "saved-previous.json"
+                previous.write_text('{"explicit": true}\n')
+                result = self.run_vm_make(root, {"PREVIOUS_MANIFEST": str(previous)})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual((root / "previous-seen.json").read_text(), '{"old": true}\n')
-                self.assertIn("previous=", (root / "build-env").read_text())
-                self.assertIn("vm-previous-manifest.json", (root / "build-env").read_text())
+                self.assertEqual((root / "previous-seen.json").read_text(), '{"explicit": true}\n')
+                build_env = (root / "build-env").read_text()
+                copied_text = build_env.strip().split("previous=", 1)[1].splitlines()[0]
+                self.assertNotEqual(copied_text, str(previous))
+                self.assertIn("vm-previous-input-", copied_text)
+                copied = Path(copied_text.replace("$$", str(os.getpid())))
+                self.assertEqual((root / "previous-seen.json").read_text(), '{"explicit": true}\n')
+                self.assertFalse(copied.exists(), "temporary history copy was not cleaned up")
+                self.assertFalse((root / ".cache/vm-previous-manifest.json").exists())
+
+        root = self.vm_make_fixture(existing=True, verify=1)
+        missing = self.run_vm_make(root, {"PREVIOUS_MANIFEST": str(root / "missing.json")})
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("previous manifest not found", missing.stderr)
+        self.assertTrue((root / "assets/vm/manifest.json").is_file())
+        inside = self.run_vm_make(root, {"PREVIOUS_MANIFEST": str(root / "assets/vm/manifest.json")})
+        self.assertNotEqual(inside.returncode, 0)
+        self.assertIn("outside assets/vm", inside.stderr)
+        self.assertTrue((root / "assets/vm/manifest.json").is_file())
 
     def release_fixture(self, existing=False):
         temporary = tempfile.TemporaryDirectory()
@@ -887,7 +1001,7 @@ esac
         return subprocess.run(["bash", "build-release.sh", "--no-sign"], cwd=root,
                               env=env, text=True, capture_output=True)
 
-    def test_release_preserves_history_and_requires_initial_opt_in(self):
+    def test_release_requires_explicit_history_and_initial_opt_in(self):
         root = self.release_fixture()
         denied = self.run_release(root)
         self.assertNotEqual(denied.returncode, 0)
@@ -898,11 +1012,87 @@ esac
         self.assertIn("vm-assets previous= initial=1", (root / "make-calls").read_text())
 
         root = self.release_fixture(existing=True)
-        updated = self.run_release(root)
+        denied = self.run_release(root, {"VM_ALLOW_INITIAL_R4": "1"})
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn("PREVIOUS_MANIFEST", denied.stderr)
+        self.assertFalse((root / "make-calls").exists())
+        self.assertTrue((root / "assets/vm/manifest.json").is_file())
+
+        previous = root / "saved-previous.json"
+        previous.write_text('{"explicit-release": true}\n')
+        updated = self.run_release(root, {"PREVIOUS_MANIFEST": str(previous)})
         self.assertEqual(updated.returncode, 42, updated.stdout + updated.stderr)
-        self.assertEqual((root / "previous-seen.json").read_text(), '{"release-old": true}\n')
+        self.assertEqual((root / "previous-seen.json").read_text(), '{"explicit-release": true}\n')
         self.assertFalse((root / "assets/vm/manifest.json").exists())
-        self.assertIn("vm-release-previous-manifest.json", (root / "make-calls").read_text())
+        self.assertIn(str(previous), (root / "make-calls").read_text())
+        self.assertNotIn("vm-release-previous-manifest.json", (root / "make-calls").read_text())
+
+        root = self.release_fixture(existing=True)
+        missing = self.run_release(root, {"PREVIOUS_MANIFEST": str(root / "missing.json")})
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("previous manifest not found", missing.stderr)
+        self.assertFalse((root / "make-calls").exists())
+        self.assertTrue((root / "assets/vm/manifest.json").is_file())
+
+    def test_release_builds_versioned_external_sidecars_and_enforces_size(self):
+        if shutil.which("rsync") is None:
+            self.skipTest("rsync is not installed")
+        root = self.release_fixture()
+        shutil.copy(PROJECT / ".deployignore", root / ".deployignore")
+        with (root / ".deployignore").open("a") as ignore:
+            ignore.write("/bin/\n")
+        (root / "tools/vm").mkdir(parents=True)
+        shutil.copy(TOOLS / "release_check.py", root / "tools/vm/release_check.py")
+        files, sidecars = release_fixture()
+        payload = root / ".cache/payload"
+        for name, data in files.items():
+            if name.startswith(("assets/vm/", "js/", "css/")):
+                path = payload / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+        for name, data in sidecars.items():
+            path = payload / "assets/vm" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        make = root / "bin/make"
+        make.write_text("""#!/bin/sh
+set -eu
+case " $* " in
+    *" test "*) exit 0 ;;
+    *" clean "*) rm -rf assets js css build dist ;;
+    *" vm-assets "*) cp -a .cache/payload/assets . ;;
+    *" build "*) cp -a .cache/payload/js .cache/payload/css . ;;
+    *) echo "unexpected make target: $*" >&2; exit 97 ;;
+esac
+""")
+        make.chmod(0o755)
+        python = root / "bin/python3"
+        python.write_text("""#!/bin/bash
+set -euo pipefail
+if [[ " $* " == *" tools/vm/manifest.py --verify "* ]]; then
+    exit 0
+fi
+exec "${REAL_PYTHON:?}" "$@"
+""")
+        python.chmod(0o755)
+        env = {"VM_ALLOW_INITIAL_R4": "1", "REAL_PYTHON": sys.executable}
+        result = self.run_release(root, env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        tarball = root / "build/llmchat-4.0.0.tar.gz"
+        source = root / "build/llmchat-4.0.0-corresponding-source.tar.gz"
+        source_manifest = root / "build/llmchat-4.0.0-corresponding-source-manifest.json"
+        self.assertTrue(tarball.is_file())
+        self.assertEqual(source.read_bytes(), sidecars["corresponding-source.tar.gz"])
+        self.assertEqual(source_manifest.read_bytes(), sidecars["corresponding-source-manifest.json"])
+        self.assertIn(hashlib.sha256(source.read_bytes()).hexdigest(), result.stdout)
+        with tarfile.open(tarball, "r:gz") as archive:
+            names = archive.getnames()
+        self.assertFalse(any(name.endswith(tuple(sidecars)) for name in names))
+
+        shutil.rmtree(root / "assets")
+        limited = self.run_release(root, {**env, "TARBALL_MAX_BYTES": "1"})
+        self.assertNotEqual(limited.returncode, 0)
+        self.assertIn("limit is 1 bytes", limited.stderr)
 
 
 class ImageBuildRecipeTests(unittest.TestCase):
@@ -1055,7 +1245,11 @@ class MetadataTests(unittest.TestCase):
             self.assertEqual(packages["zlib"][1], "1.4-r0")
             for name in ("python3", "bash", "jq", "curl", "apk-tools", "alpine-baselayout"):
                 self.assertIn(name, packages)
-            self.assertIn("pr #340", (out / "NOTICES.md").read_text())
+            notices = (out / "NOTICES.md").read_text()
+            self.assertIn("pr #340", notices)
+            self.assertIn("llmchat-4.0.0-corresponding-source.tar.gz", notices)
+            self.assertIn("llmchat-4.0.0-corresponding-source-manifest.json", notices)
+            self.assertNotIn("../corresponding-source", notices)
 
     def test_apkbuild_local_sources_and_version(self):
         with tempfile.TemporaryDirectory() as temporary:

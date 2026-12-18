@@ -46,6 +46,12 @@ function abortError(reason, needsRestart = true) {
 	return error
 }
 
+function staleError(reason) {
+	const error = new Error(String(reason))
+	error.name = 'VmStaleError'
+	return error
+}
+
 function byteLength(value) {
 	return encoder.encode(value).length
 }
@@ -206,6 +212,7 @@ function requestError(error) {
 		message: error?.message ?? String(error),
 		...(error?.code !== undefined ? { code: error.code } : {}),
 		...(error?.needsRestart ? { needsRestart: true } : {}),
+		...(error?.recoverable ? { recoverable: true } : {}),
 	}
 }
 
@@ -419,6 +426,8 @@ export function createVmWorkerRuntime({
 	let capability = null
 	let generation = 0
 	let kernel = null
+	let expectedKernelExit = false
+	let kernelExitObserved = false
 	let disk = null
 	let diskDetails = null
 	let boot = null
@@ -582,9 +591,16 @@ export function createVmWorkerRuntime({
 	}
 
 	function watchKernel(instance, ownGeneration) {
+		expectedKernelExit = false
+		kernelExitObserved = false
 		instance.exited.then((exit) => {
-			if (generation === ownGeneration) { post('exit', 'kernel-exit', null, { kind: exit.kind, code: exit.code, reason: exit.reason }, ownGeneration) }
+			kernelExitObserved = true
+			const intentionalStop = expectedKernelExit && exit.kind === 'stopped'
+			if (generation === ownGeneration && !intentionalStop) {
+				post('exit', 'kernel-exit', null, { kind: exit.kind, code: exit.code, reason: exit.reason }, ownGeneration)
+			}
 		}, (error) => {
+			kernelExitObserved = true
 			if (generation === ownGeneration) { post('exit', 'kernel-exit', null, requestError(error), ownGeneration) }
 		})
 	}
@@ -643,15 +659,27 @@ sync`
 
 	async function closeKernel() {
 		const instance = kernel
-		kernel = null
+		if (instance) { expectedKernelExit = true }
+		let failure = null
 		if (instance) {
-			try { await instance.stop({ reason: 'llmchat lifecycle cleanup' }) } catch { /* best effort */ }
+			try {
+				await instance.stop({ reason: 'llmchat lifecycle cleanup' })
+				kernel = null
+			} catch (error) {
+				// Keep the uncertain kernel visible to the caller; the main thread
+				// invalidates the worker instead of claiming a successful stop.
+				expectedKernelExit = false
+				error.needsRestart = true
+				failure = error
+			}
 		}
-		if (disk) {
-			try { disk.close() } catch { /* best effort */ }
-		}
+		const openDisk = disk
 		disk = null
 		diskDetails = null
+		if (openDisk) {
+			try { openDisk.close() } catch (error) { failure ??= error }
+		}
+		if (failure) { throw failure }
 	}
 
 	async function closeSessions() {
@@ -805,7 +833,6 @@ sync`
 		watchKernel(kernel, generation)
 		await initializeKernel(signal)
 		const terminals = await attachTerminals(decoded, payload.terminals, signal)
-		await getSnapshotStore().clear()
 		return terminals
 	}
 
@@ -897,11 +924,11 @@ sync`
 		let process
 		let end = null
 		let timedOut = false
-		let timer = null
 		const onAbort = () => {
-			if (!process) { return }
+			if (!process || end) { return }
+			// Do not close the host stream before the guest status is known:
+			// close() alone would look like a clean end and hide orphaned work.
 			try { process.kill('SIGKILL') } catch { /* best effort */ }
-			try { process.close().catch(() => { /* no-op */ }) } catch { /* best effort */ }
 		}
 		const completion = () => {
 			const exitCode = end?.type === 'exit' ? end.code : null
@@ -923,6 +950,11 @@ sync`
 			}
 		}
 		signal.addEventListener('abort', onAbort)
+		const timer = setTimer(() => {
+			if (signal.aborted) { return }
+			timedOut = true
+			onAbort()
+		}, request.timeoutMs)
 		try {
 			process = await kernel.spawn(request.file, request.args, {
 				pty: false,
@@ -932,6 +964,7 @@ sync`
 				timeout: VM_WORKER_HANDSHAKE_MS,
 				signal,
 			})
+			if (timedOut || signal.aborted) { onAbort() }
 			const outputMessage = { ...message, output, sharedSeq: { value: 0 } }
 			const stdout = drain(process.stdout, 'stdout', outputMessage)
 			const stderr = drain(process.stderr, 'stderr', outputMessage)
@@ -946,10 +979,6 @@ sync`
 					writer.releaseLock()
 				}
 			})()
-			timer = setTimer(() => {
-				timedOut = true
-				onAbort()
-			}, request.timeoutMs)
 			const results = await Promise.allSettled([process.ended, stdout, stderr, stdin])
 			if (results[0].status === 'fulfilled') { end = results[0].value }
 			if (signal.aborted && !timedOut) { throw abortError(signal.reason) }
@@ -962,13 +991,13 @@ sync`
 			onAbort()
 			if (signal.aborted) {
 				const aborted = abortError(signal.reason)
-				aborted.needsRestart = Boolean(process)
+				aborted.needsRestart = !end || !['exit', 'signal'].includes(end.type)
 				throw aborted
 			}
-			if (process) { error.needsRestart = true }
+			if (process && (!end || !['exit', 'signal'].includes(end.type))) { error.needsRestart = true }
 			throw error
 		} finally {
-			if (timer !== null) { clearTimer(timer) }
+			clearTimer(timer)
 			signal.removeEventListener('abort', onAbort)
 		}
 	}
@@ -1105,6 +1134,7 @@ sync`
 		const error = new Error(`vm file helper failed (${exitCode ?? end?.type ?? 'no status'})${detail}`.slice(0, 500))
 		if (exitCode === 3) { error.code = 'EFBIG' }
 		if (exitCode === 4) { error.code = 'EEXIST' }
+		if (exitCode === 5) { error.code = 'ESIZE' }
 		if (!end || !['exit', 'signal'].includes(end.type)) { error.needsRestart = true }
 		return error
 	}
@@ -1170,11 +1200,11 @@ sync`
 			}
 			if (signal.aborted) { throw abortError(signal.reason, false) }
 			if (state.timedOut) { throw fileTimeoutError() }
-			if (message.generation !== generation) { throw abortError('stale vm file transfer generation', false) }
+			if (message.generation !== generation) { throw staleError('stale vm file transfer generation') }
 
 			const root = direction === 'import'
 			const args = root
-				? ['import', request.path, request.overwrite ? '1' : '0']
+				? ['import', request.path, request.overwrite ? '1' : '0', String(request.size)]
 				: [direction === 'stat' ? 'stat' : 'export', request.path]
 			state.process = await kernel.spawn(VM_FILE_HELPER, args, {
 				pty: false,
@@ -1244,7 +1274,7 @@ sync`
 			const digest = await sha256File(bytes)
 			if (signal.aborted) { throw abortError(signal.reason, fileProcessNeedsRestart(state)) }
 			if (state.timedOut) { throw fileTimeoutError() }
-			if (message.generation !== generation) { throw abortError('stale vm file transfer generation', false) }
+			if (message.generation !== generation) { throw staleError('stale vm file transfer generation') }
 			const buffer = bytes.buffer
 			return { payload: { ...metadata, size: bytes.byteLength, sha256: digest, bytes: buffer }, transfer: [buffer] }
 		} catch (error) {
@@ -1359,43 +1389,64 @@ sync`
 				case 'boot': {
 					if (kernel) { throw new Error('vm kernel is already running') }
 					assertOwnerPayload(payload.owner)
-					await openDisk(payload, controller.signal)
-					let warning = null
-					if (payload.invalidateSnapshot) { await getSnapshotStore().clear() }
-					if (payload.restoreIfPresent) {
-						const record = await getSnapshotStore().get()
-						if (record) {
-							try {
-								const terminals = await restoreRecord(record, payload, controller.signal)
-								const response = result(message, await bootResult(true, terminals))
-								startPtys()
-								return response
-							} catch (error) {
-								warning = `snapshot discarded: ${error.message}`
-								await closeSessions()
-								await closeKernel()
-								await getSnapshotStore().clear()
-								await openDisk(payload, controller.signal)
+					try {
+						await openDisk(payload, controller.signal)
+						let warning = null
+						if (payload.invalidateSnapshot) { await getSnapshotStore().clear() }
+						if (payload.restoreIfPresent) {
+							const record = await getSnapshotStore().get()
+							if (record) {
+								try {
+									const terminals = await restoreRecord(record, payload, controller.signal)
+									if (controller.signal.aborted) { throw abortError(controller.signal.reason, false) }
+									const details = await bootResult(true, terminals)
+									if (controller.signal.aborted) { throw abortError(controller.signal.reason, false) }
+									await getSnapshotStore().clear()
+									const response = result(message, details)
+									startPtys()
+									return response
+								} catch (error) {
+									await closeSessions()
+									await closeKernel()
+									if (!(error instanceof SnapshotCompatibilityError)) { throw error }
+									// Only a proven incompatible/corrupt snapshot is
+									// discarded. Abort and transient SDK errors keep it.
+									await getSnapshotStore().clear()
+									warning = `snapshot discarded: ${error.message}`
+									await openDisk(payload, controller.signal)
+								}
 							}
 						}
+						const fresh = await bootFresh(controller.signal, warning)
+						if (controller.signal.aborted) { throw abortError(controller.signal.reason, false) }
+						return result(message, fresh)
+					} catch (error) {
+						await closeSessions()
+						await closeKernel()
+						boot = null
+						throw error
 					}
-					return result(message, await bootFresh(controller.signal, warning))
 				}
 				case 'restore': {
 					if (kernel) { throw new Error('vm kernel is already running') }
 					assertOwnerPayload(payload.owner)
-					await openDisk(payload, controller.signal)
-					const record = await getSnapshotStore().get()
-					if (!record) { throw new SnapshotCompatibilityError('no snapshot is saved') }
 					try {
+						await openDisk(payload, controller.signal)
+						const record = await getSnapshotStore().get()
+						if (!record) { throw new SnapshotCompatibilityError('no snapshot is saved') }
 						const terminals = await restoreRecord(record, payload, controller.signal)
-						const response = result(message, await bootResult(true, terminals))
+						if (controller.signal.aborted) { throw abortError(controller.signal.reason, false) }
+						const details = await bootResult(true, terminals)
+						if (controller.signal.aborted) { throw abortError(controller.signal.reason, false) }
+						await getSnapshotStore().clear()
+						const response = result(message, details)
 						startPtys()
 						return response
 					} catch (error) {
 						await closeSessions()
 						await closeKernel()
-						await getSnapshotStore().clear()
+						boot = null
+						if (error instanceof SnapshotCompatibilityError) { await getSnapshotStore().clear() }
 						throw error
 					}
 				}
@@ -1431,6 +1482,9 @@ sync`
 						}
 					}
 					snapshotting = true
+					// snapshot({commit}) stops the SDK kernel itself. Suppress only
+					// this intentional exit, not an unrelated guest poweroff.
+					expectedKernelExit = true
 					let meta = null
 					try {
 						await kernel.snapshot({
@@ -1460,6 +1514,12 @@ sync`
 						await closeKernel()
 						boot = null
 						return result(message, { usage: meta.bytes, meta })
+					} catch (error) {
+						if (kernel) {
+							expectedKernelExit = false
+							error.recoverable = !kernelExitObserved && !error.needsRestart
+						}
+						throw error
 					} finally {
 						snapshotting = false
 					}

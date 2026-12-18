@@ -43,6 +43,15 @@ function directionFor(kind) {
 	return kind === 'vm_import_file' ? 'nextcloud_to_workspace' : 'workspace_to_nextcloud'
 }
 
+function hasPermission(stat, permission) {
+	return !stat.permissions || stat.permissions.includes(permission)
+}
+
+function parentPath(path) {
+	const index = path.lastIndexOf('/')
+	return index < 0 ? '' : path.slice(0, index)
+}
+
 function assertKind(kind) {
 	if (!KINDS.has(kind)) { throw new Error(`unsupported vm file kind: ${kind}`) }
 }
@@ -305,8 +314,20 @@ export function createVmFiles({
 		}
 		const exists = !stat.missing
 		if (exists && stat.is_dir) { throw new Error('exactly one regular file is allowed, not a directory') }
+		if (kind === 'vm_import_file' && !hasPermission(stat, 'R')) {
+			throw new Error('the nextcloud source is not readable')
+		}
+		if (kind === 'vm_export_file' && exists && !hasPermission(stat, 'W')) {
+			throw new Error('the nextcloud target is not writable')
+		}
 		if (kind === 'vm_export_file' && exists && !base.overwrite) {
 			throw new Error('the nextcloud target exists and overwrite is false')
+		}
+		if (kind === 'vm_export_file' && !exists) {
+			const parent = await abortable(ncClient.statFile(parentPath(base.nc_path), { signal }), signal)
+			if (parent?.error) { throw transferError(parent, 'could not stat the nextcloud parent directory') }
+			if (!parent || parent.missing || !parent.is_dir) { throw new Error('the nextcloud parent directory does not exist') }
+			if (!hasPermission(parent, 'W')) { throw new Error('the nextcloud parent directory is not writable') }
 		}
 		const metadata = {
 			kind,

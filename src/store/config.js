@@ -91,6 +91,17 @@ function validVmNetwork(settings) {
 	}
 }
 
+export function vmWispOrigin(settings) {
+	if (settings.vm_enabled !== true || settings.vm_network !== 'allowlist' || !settings.vm_wisp_url) {
+		return ''
+	}
+	try {
+		return new URL(settings.vm_wisp_url).origin
+	} catch {
+		return ''
+	}
+}
+
 /** Merge per-key defaults and fail closed on corrupt VM settings. */
 export function normalizeSettings(raw = {}) {
 	const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
@@ -137,6 +148,8 @@ export const useConfigStore = defineStore('config', {
 		settings: normalizeSettings(safeState('settings', {})),
 		/** Read-only generated asset manifest; never mutable user settings. */
 		vmManifest: safeState('vm_manifest', null),
+		/** Origin allowed by the CSP of the currently loaded page. */
+		vmCspOrigin: vmWispOrigin(normalizeSettings(safeState('settings', {}))),
 		/** VM-only reload/restart hints; these must not block ordinary chats. */
 		vmReloadRequired: false,
 		vmRestartRequired: false,
@@ -379,19 +392,18 @@ export const useConfigStore = defineStore('config', {
 		},
 
 		async saveSettings(patch) {
-			const previousWisp = this.settings.vm_wisp_url
 			this.settings = normalizeSettings(await api.updateSettings(patch))
 
 			// the browser queries SearXNG directly, so a new instance url is
 			// not in the running page's CSP yet — same rule as connections
 			this.markCspStale(this.settings.searxng_url)
-			if (previousWisp !== this.settings.vm_wisp_url) {
-				// A new WISP origin is not in this page's CSP. Keep this separate
-				// from reloadRequired, which intentionally blocks normal chats.
-				this.vmReloadRequired = true
-			}
+			// Compare with the loaded page, not with the previous form value:
+			// returning to the already allowed origin needs no reload.
+			this.vmReloadRequired = vmWispOrigin(this.settings) !== this.vmCspOrigin
 
 			const { vmService } = await import('../services/vm.js')
+			const { useVmStore } = await import('./vm.js')
+			useVmStore().patch({ reload_required: this.vmReloadRequired })
 			await vmService.configure({ settings: this.settings })
 			this.vmRestartRequired = vmService.getState().restart_required
 		},

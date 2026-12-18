@@ -170,10 +170,10 @@ Open the app → **Set up connection & profile** → point it at your backend �
 
 * Nextcloud 34, 35 or 36, PHP 8.3+ — Nextcloud 35 requires 8.3 anyway, and running
   34 on 8.3 is entirely normal, so there is nothing to gain from keeping 8.2 in the manifest
-* Node 20+ / npm 10+ **on the build machine** — nothing is compiled on the server
-* `.deployignore` keeps `node_modules`, sources, sourcemaps and the release tooling out: 2.5 MB
-  instead of 314 MB. `build-release.sh` uses the same list, so a tarball and an rsync deploy
-  contain exactly the same files.
+* Node 24.20+ / npm 11+ **on the build machine** — nothing is compiled on the server
+* `.deployignore` keeps `node_modules`, sources, sourcemaps and the release tooling out.
+  `build-release.sh` uses the same list, so a tarball and an rsync deploy contain the same app
+  files. Large corresponding-source archives are separate release sidecars, not app-tarball content.
 * **Never ship a `composer/` directory.** Its presence disables Nextcloud's generic PSR-4
   autoloader, and without a matching `vendor/` the app dies with a fatal error. This app has no
   runtime PHP dependencies and needs neither.

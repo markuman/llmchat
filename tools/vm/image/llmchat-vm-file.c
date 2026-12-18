@@ -2,11 +2,12 @@
 /*
  * genau eine datei unter /data/workspace importieren/exportieren oder ihre metadaten lesen.
  * aufruf (root für import, damit die datei 1000:1000 gehört; export/stat als uid 1000):
- *   llmchat-vm-file import RELATIVER_PFAD 0|1 < stdin
+ *   llmchat-vm-file import RELATIVER_PFAD 0|1 ERWARTETE_GRÖSSE < stdin
  *   llmchat-vm-file export RELATIVER_PFAD > stdout
  *   llmchat-vm-file stat RELATIVER_PFAD > stdout
  * 0 = nicht überschreiben, 1 = nach vollständigem empfang atomar ersetzen.
- * exit: 0 ok, 1 pfad/ein-ausgabe-fehler, 2 usage, 3 über 50 mib, 4 ziel existiert.
+ * exit: 0 ok, 1 pfad/ein-ausgabe-fehler, 2 usage, 3 über 50 mib, 4 ziel existiert,
+ * 5 tatsächliche größe weicht von der erwarteten größe ab.
  * import gibt nichts aus; export gibt nur die rohen dateibytes aus. stat gibt nur
  * "SIZE MTIME_SEC MTIME_NSEC\n" aus und liest keine dateiinhalte. sha-256 und
  * generation errichtet der aufrufende worker. bei einem fehler nach teilweiser
@@ -200,7 +201,26 @@ static int close_and_cleanup(int parent, int file, int result)
     return result;
 }
 
-static int import_file(const char *path, bool overwrite)
+static bool parse_expected_size(const char *text, size_t *expected)
+{
+    size_t value = 0;
+
+    if (!*text)
+        return false;
+    for (; *text; text++) {
+        unsigned int digit;
+        if (*text < '0' || *text > '9')
+            return false;
+        digit = (unsigned int)(*text - '0');
+        if (value > (MAX_BYTES - digit) / 10u)
+            return false;
+        value = value * 10u + digit;
+    }
+    *expected = value;
+    return true;
+}
+
+static int import_file(const char *path, bool overwrite, size_t expected_size)
 {
     char leaf[256];
     int parent = -1, file = -1, result = 1;
@@ -274,6 +294,12 @@ static int import_file(const char *path, bool overwrite)
             goto out;
         }
         total += (size_t)n;
+    }
+    if (total != expected_size) {
+        result = fail(total < expected_size ? "input ended before expected size" :
+                      "input exceeds expected size");
+        result = 5;
+        goto out;
     }
     if (fchown(file, KW_VM_UID, KW_VM_GID) < 0 || fchmod(file, 0600) < 0 ||
         fsync(file) < 0) {
@@ -415,7 +441,7 @@ out:
 static int usage(void)
 {
     fprintf(stderr,
-            "usage: llmchat-vm-file import RELATIVE_PATH 0|1 < input\n"
+            "usage: llmchat-vm-file import RELATIVE_PATH 0|1 EXPECTED_SIZE < input\n"
             "       llmchat-vm-file export RELATIVE_PATH > output\n"
             "       llmchat-vm-file stat RELATIVE_PATH > metadata\n");
     return 2;
@@ -423,12 +449,18 @@ static int usage(void)
 
 int main(int argc, char **argv)
 {
-    if (argc == 4 && strcmp(argv[1], "import") == 0) {
+    if (argc == 5 && strcmp(argv[1], "import") == 0) {
+        size_t expected_size;
+        bool overwrite;
         if (strcmp(argv[3], "0") == 0)
-            return import_file(argv[2], false);
-        if (strcmp(argv[3], "1") == 0)
-            return import_file(argv[2], true);
-        return usage();
+            overwrite = false;
+        else if (strcmp(argv[3], "1") == 0)
+            overwrite = true;
+        else
+            return usage();
+        if (!parse_expected_size(argv[4], &expected_size))
+            return usage();
+        return import_file(argv[2], overwrite, expected_size);
     }
     if (argc == 3 && strcmp(argv[1], "export") == 0)
         return export_file(argv[2]);

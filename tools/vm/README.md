@@ -77,7 +77,7 @@ mit version, sha256, origin und aports-commit gepinntert.
 ## transfer-helper
 
 ```text
-llmchat-vm-file import RELATIVER_PFAD 0|1 < stdin   # als root; neue datei 1000:1000, mode 600
+llmchat-vm-file import RELATIVER_PFAD 0|1 ERWARTETE_BYTES < stdin   # als root; neue datei 1000:1000, mode 600
 llmchat-vm-file export RELATIVER_PFAD > stdout
 llmchat-vm-file stat RELATIVER_PFAD > metadata       # SIZE MTIME_SEC MTIME_NSEC, keine dateibytes
 ```
@@ -88,7 +88,9 @@ der worker übergibt den pfad relativ zum workspace, ohne führendes `/workspace
 und `O_NOFOLLOW` über dirfds aufgelöst; absolute pfade, `.`/`..`, leere komponenten,
 symlinks und nicht reguläre dateien werden abgelehnt. Limit sind 50 MiB pro datei.
 
-exit-codes: 0 ok, 1 pfad/ein-ausgabe-fehler, 2 usage, 3 zu groß, 4 ziel vorhanden.
+exit-codes: 0 ok, 1 pfad/ein-ausgabe-fehler, 2 usage, 3 zu groß, 4 ziel vorhanden,
+5 erwartete bytegröße nicht erreicht oder überschritten. Import veröffentlicht erst nach
+exakt `ERWARTETE_BYTES` plus EOF; frühzeitiges EOF und überschuss werden verworfen.
 Import gibt nichts aus, export ausschließlich rohe bytes, stat ausschließlich die
 metadaten-zeile. Bei einem export-fehler verwirft der worker teilausgabe. sha-256 und
 generation errichtet der worker.
@@ -114,8 +116,62 @@ build-metadaten werden beide mit hashes abgeglichen. `--verify` rechnet alle ass
 den sdk-tree-hash und die vollständigkeit aller sdk-dateien nach, zusätzlich jede datei
 im corresponding-source-archiv gegen `corresponding-source-manifest.json`. Mit
 `python3 tools/vm/manifest.py --sdk-hash DIST` lässt sich der verzeichnis-hash einzeln
-berechnen. `python3 tools/vm/release_check.py TARBALL llmchat VERSION` prüft zusätzlich
-das tatsächliche release-tarball inklusive frontend-worker, sdk-tree, notices und verbotener dateien.
+berechnen. `--verify` prüft weiterhin gegen den vollständigen rohen VM-output in `assets/vm/`.
+
+## release-assets und prüfung
+
+`corresponding-source.tar.gz` und `corresponding-source-manifest.json` werden weder per
+rsync deployed noch in das app-tarball gepackt. `build-release.sh` kopiert sie stattdessen
+als separate versionierte release-assets neben das tarball:
+
+- `build/llmchat-<version>-corresponding-source.tar.gz`
+- `build/llmchat-<version>-corresponding-source-manifest.json`
+
+für version 4.0.0 lautet der vollständige check damit:
+
+```bash
+python3 tools/vm/release_check.py \
+  build/llmchat-4.0.0.tar.gz llmchat 4.0.0 \
+  build/llmchat-4.0.0-corresponding-source.tar.gz \
+  build/llmchat-4.0.0-corresponding-source-manifest.json
+```
+
+die beiden sidecar-pfade sind ein optionales paar für eigenständige tarball-checks; der
+release-build übergibt immer beide. Fehlt eine datei oder stimmen bytegröße/sha256 nicht
+mit den rollen `corresponding-source` und `source-manifest` in `assets/vm/manifest.json`
+überein, bricht der check ab. Er öffnet außerdem das externe quellarchiv und wendet die
+nested-secret-regeln an. Dieselben dateinamen im app-tarball werden abgelehnt.
+
+Das komprimierte app-tarball ist hart auf standardmäßig 134217728 bytes (128 MiB)
+begrenzt. `TARBALL_MAX_BYTES` überschreibt das limit als nichtnegative ganze bytezahl;
+die sidecars haben eigene größen-/hash-checks:
+
+```bash
+TARBALL_MAX_BYTES=134217728 ./build-release.sh --no-sign
+sha256sum \
+  build/llmchat-4.0.0.tar.gz \
+  build/llmchat-4.0.0-corresponding-source.tar.gz \
+  build/llmchat-4.0.0-corresponding-source-manifest.json
+```
+
+alle drei versionierten dateien zusammen veröffentlichen und die sha256-ausgabe des
+builds als release-nachweis aufbewahren. `release_check.py` lässt bis zur implementierung
+der runtime-migration ausschließlich `migration: "none"` zu; `compatible`,
+`kernel-update`, `new-root-overlay` und `new-disk-format` sind release-blocker.
+
+Ein rebuild mit vorhandenem `assets/vm/manifest.json` verlangt einen explizit angegebenen,
+außerhalb von `assets/` gespeicherten vorgänger. Es wird nichts still aus dem checkout als
+history kopiert:
+
+```bash
+VM_ALLOW_INITIAL_R4=1 make vm-assets       # nur initial
+PREVIOUS_MANIFEST=/pfad/alte.json make vm-assets
+PREVIOUS_MANIFEST=/pfad/alte.json ./build-release.sh --no-sign
+```
+
+`npm run vm:assets` delegiert ebenso an `make vm-assets`.
+
+## migrationsplan
 
 ```bash
 # migrationsplan ohne daten zu verändern
@@ -142,4 +198,15 @@ prüft versionen, schemata, lokale dateien und checksummen-paare ohne remote-dow
 pfaden brechen vor downloads ab. Lokale caches, `.npmrc`, `.env`, `keys/`, `secrets/` und
 andere arbeitsdateien werden nicht mitkopiert. `manifest.py --verify` wendet die secret-name-
 regeln zusätzlich auf jeden member unter `tools-vm/` im nested archiv an; `release_check.py`
-öffnet dieses archiv ebenfalls und prüft dieselben namen unabhängig von den äußeren hashes.
+öffnet das externe archiv bei übergebenen sidecar-pfaden ebenfalls und prüft dieselben namen
+unabhängig von den äußeren hashes.
+
+## offene release-punkte
+
+- `test.sh` und `build-release.sh` führen keinen echten browser-smoke aus. Unit-tests und
+  synthetische tarballs sind kein browser-nachweis; die matrix in `ASSETS.md` bleibt ein
+  manueller release-blocker.
+- Das node-image ist per digest gepinnt, `PHP_IMAGE` und `PHP_PSALM_IMAGE` derzeit nur per
+  tag. Meson, ninja, e2fsprogs und weitere host-tools werden in `manifest.build_host`
+  protokolliert, aber nicht zentral gepinnt. Ein byteidentischer build auf beliebigen
+  hosts ist damit nicht behauptet.

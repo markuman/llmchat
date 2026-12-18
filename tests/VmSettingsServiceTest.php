@@ -250,7 +250,8 @@ namespace {
 	});
 
 	runVmSettingsTest('IDNA is normalized with intl and fails closed without it', static function (): void {
-		$hasIntl = function_exists('idn_to_ascii') && defined('INTL_IDNA_VARIANT_UTS46');
+		$hasIntl = function_exists('idn_to_ascii') && defined('INTL_IDNA_VARIANT_UTS46')
+			&& defined('IDNA_NONTRANSITIONAL_TO_ASCII');
 		[$config, $service] = vmSettingsFixture();
 		if (!$hasIntl) {
 			expectVmSettingsBadRequest(static fn () => $service->update('u', ['vm_network_allowlist' => 'bücher.example:443']));
@@ -265,6 +266,8 @@ namespace {
 		]);
 		checkVmSettings($settings['vm_network_allowlist'] === 'xn--bcher-kva.example:443', 'IDNA allowlist mismatch');
 		checkVmSettings($settings['vm_wisp_url'] === 'wss://xn--bcher-kva.example/wisp', 'IDNA WISP mismatch');
+		$settings = $service->update('u', ['vm_network_allowlist' => 'ß.de:443']);
+		checkVmSettings($settings['vm_network_allowlist'] === 'xn--zca.de:443', 'transitional IDNA folding differs from the browser');
 	});
 
 	runVmSettingsTest('cross-field allowlist validation is atomic in both directions', static function (): void {

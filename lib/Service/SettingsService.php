@@ -318,11 +318,14 @@ class SettingsService {
 			// Silently leaving a Unicode name unchanged would make the browser
 			// and the WISP resolver compare different names. Fail closed when
 			// the IDNA implementation is unavailable instead.
-			if (!function_exists('idn_to_ascii') || !defined('INTL_IDNA_VARIANT_UTS46')) {
+			if (!function_exists('idn_to_ascii') || !defined('INTL_IDNA_VARIANT_UTS46')
+				|| !defined('IDNA_NONTRANSITIONAL_TO_ASCII')) {
 				return null;
 			}
 			try {
-				$hostname = idn_to_ascii($hostname, 0, constant('INTL_IDNA_VARIANT_UTS46'));
+				// Match the browser's non-transitional UTS #46 processing (ß stays
+				// ß and becomes xn--zca, instead of being folded to "ss").
+				$hostname = idn_to_ascii($hostname, constant('IDNA_NONTRANSITIONAL_TO_ASCII'), constant('INTL_IDNA_VARIANT_UTS46'));
 			} catch (\Throwable) {
 				return null;
 			}

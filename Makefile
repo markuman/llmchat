@@ -91,10 +91,25 @@ vm-assets: ## verify or reproducibly rebuild the pinned VM SDK/kernel/image
 	if [ "$$rebuild" -eq 0 ] && ! python3 tools/vm/manifest.py --verify "$(VM_MANIFEST)" >/dev/null; then rebuild=1; fi; \
 	if [ "$$rebuild" -eq 1 ]; then \
 		previous="$${PREVIOUS_MANIFEST:-}"; \
-		if [ -f "$(VM_MANIFEST)" ]; then \
+		if [ -f "$(VM_MANIFEST)" ] && [ -z "$$previous" ]; then \
+			echo "VM rebuild with an existing manifest requires explicit PREVIOUS_MANIFEST=/path/to/saved-previous.json" >&2; \
+			exit 1; \
+		fi; \
+		if [ -n "$$previous" ]; then \
+			if [ ! -f "$$previous" ]; then \
+				echo "previous manifest not found: $$previous" >&2; \
+				exit 1; \
+			fi; \
+			previous=$$(realpath -m "$$previous"); \
+			case "$$previous" in "$(CURDIR)/assets/vm"|"$(CURDIR)/assets/vm"/*) \
+				echo "PREVIOUS_MANIFEST must be outside assets/vm; the rebuild removes that directory" >&2; \
+				exit 1; \
+			;; esac; \
+			previous_copy="$(CACHE_DIR)/vm-previous-input-$$.json"; \
 			mkdir -p "$(CACHE_DIR)"; \
-			previous="$(CACHE_DIR)/vm-previous-manifest.json"; \
-			cp "$(VM_MANIFEST)" "$$previous"; \
+			cp "$$previous" "$$previous_copy"; \
+			previous="$$previous_copy"; \
+			trap 'rm -f "$$previous_copy"' EXIT; \
 		fi; \
 		if [ -z "$$previous" ] && [ "$${VM_ALLOW_INITIAL_R4:-0}" != 1 ]; then \
 			echo "initial VM build requires VM_ALLOW_INITIAL_R4=1; updates require PREVIOUS_MANIFEST" >&2; \

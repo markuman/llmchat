@@ -127,7 +127,9 @@ class PageController extends Controller {
 				$connections,
 				(string)$settings['searxng_url'],
 				array_keys($skillDomains),
-				($settings['vm_network'] ?? 'off') === 'allowlist' ? (string)($settings['vm_wisp_url'] ?? '') : ''
+				($settings['vm_enabled'] ?? false) && ($settings['vm_network'] ?? 'off') === 'allowlist'
+					? (string)($settings['vm_wisp_url'] ?? '')
+					: ''
 			)
 		);
 

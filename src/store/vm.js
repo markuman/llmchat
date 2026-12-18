@@ -15,7 +15,7 @@ import {
 	vmService,
 } from '../services/vm.js'
 import { validateVmManifest } from '../services/vmImage.js'
-import { vmAbortError } from '../services/vmQueue.js'
+import { vmStaleError } from '../services/vmQueue.js'
 
 const EXEC_KINDS = new Set(['vm_exec', 'vm_bash'])
 const FILE_KINDS = new Set(['vm_import_file', 'vm_export_file'])
@@ -43,6 +43,7 @@ export function initialVmState() {
 		snapshot_usage: null,
 		network_status: 'off',
 		restart_required: false,
+		reload_required: false,
 		last_error: null,
 		manifest_ready: false,
 		activity: [],
@@ -293,7 +294,7 @@ function createAdapter(store, options, source) {
 				&& latestGeneration === entry.generation + 1
 				&& ['ready', 'running'].includes(latestState.status)
 			if (!ownInitialPreflightBoot) {
-				throw vmAbortError('vm generation changed during request preparation')
+				throw vmStaleError('vm generation changed during request preparation')
 			}
 		}
 		entry.generation = latestGeneration
@@ -389,6 +390,7 @@ function createAdapter(store, options, source) {
 
 export function canUseVm(state, profile) {
 	return Boolean(state.enabled && state.supported === true && state.ownership === 'owner'
+		&& !(state.network_status === 'allowlist' && state.reload_required)
 		&& profile && Array.isArray(profile.enabled_tools) && profile.enabled_tools.includes('linux_vm'))
 }
 
@@ -434,6 +436,7 @@ export const useVmStore = defineStore('vm', {
 		},
 
 		rememberError(error) {
+			if (error?.name === 'VmStaleError') { return }
 			const patch = { last_error: errorMessage(error) }
 			if (error instanceof VmOwnershipError || error?.name === 'VmOwnershipError') {
 				patch.ownership = 'blocked'
@@ -500,7 +503,7 @@ export const useVmStore = defineStore('vm', {
 				// (rather than sending null) preserves the service's active profile.
 				...(options.operation ? {} : { profile: copyProfile(profile) }),
 			})
-			this.patch({ manifest_ready: Boolean(manifest) })
+			this.patch({ manifest_ready: Boolean(manifest), reload_required: config.vmReloadRequired })
 			this.applyServiceState(vmService.getState())
 			throwIfAborted(signal)
 			return true
@@ -565,6 +568,9 @@ export const useVmStore = defineStore('vm', {
 			}
 			if (state.supported !== true) {
 				deny(new VmPermissionError(state.support_reason || 'vm is unsupported'))
+			}
+			if (config.vmReloadRequired && config.settings.vm_network === 'allowlist') {
+				deny(new VmRestartRequiredError('reload the page before using the new wisp origin'))
 			}
 			if (state.restart_required && !['vm_restart', 'vm_stop', 'vm_reset', 'vm_snapshot_info', 'vm_disk_info'].includes(name)) {
 				deny(new VmRestartRequiredError())
@@ -746,6 +752,10 @@ export const useVmStore = defineStore('vm', {
 
 		abortOperation(chatId, operationId) {
 			return vmService.abortOperation(chatId, operationId)
+		},
+
+		setApprovalPending(pending) {
+			vmService.setApprovalPending(pending)
 		},
 
 		getState() {

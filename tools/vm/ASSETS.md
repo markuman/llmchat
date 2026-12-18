@@ -42,3 +42,8 @@ sind mit dem erzeugten tarball und echten assets mindestens durchzuführen:
 
 Der große kernel-/image-build und diese browser-/netzwerk-tests sind in der aktuellen
 arbeitsumgebung nicht allein durch unit-tests oder synthetische tarballs ersetzt.
+
+**offener release-blocker:** `tools/vm/test.sh` und `build-release.sh` führen keinen
+echten browser-smoke aus und behaupten auch keinen. Die obige browser-matrix muss vor
+einem produktiven release manuell auf der Ziel-hardware abgearbeitet und protokolliert
+werden.

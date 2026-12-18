@@ -42,7 +42,7 @@
 					</NcButton>
 				</div>
 				<span class="vm-dock__meta">
-					{{ chat.activeProfile?.name || t('llmchat', 'no profile') }} · {{ vm.ownership }} · {{ vm.memory_mib }} MiB · queue {{ vm.queue_length }}
+					{{ chat.activeProfile?.name || t('llmchat', 'no profile') }} · {{ vm.ownership }} · {{ memoryMiB }} MiB · queue {{ vm.queue_length }}
 				</span>
 				<NcButton @click="$emit('openManager')">
 					{{ t('llmchat', 'VM settings') }}
@@ -110,10 +110,10 @@
 				<NcButton v-if="vm.status === 'suspended'" :disabled="!profileAllowed || vm.restart_required || vm.lifecycleBusy || busy" @click="resume">
 					{{ t('llmchat', 'Resume') }}
 				</NcButton>
-				<NcButton v-else-if="vm.memory_mib === 2048 && ['ready', 'running'].includes(vm.status)" :disabled="!profileAllowed || vm.lifecycleBusy || busy" @click="stop2048">
+				<NcButton v-else-if="is2048 && ['ready', 'running'].includes(vm.status)" :disabled="!profileAllowed || vm.lifecycleBusy || busy" @click="stop2048">
 					{{ t('llmchat', 'Power off (2048 MiB)') }}
 				</NcButton>
-				<NcButton v-else-if="vm.memory_mib !== 2048 && ['ready', 'running'].includes(vm.status)" :disabled="!profileAllowed || vm.restart_required || vm.lifecycleBusy || busy" @click="suspend">
+				<NcButton v-else-if="!is2048 && ['ready', 'running'].includes(vm.status)" :disabled="!profileAllowed || vm.restart_required || vm.lifecycleBusy || busy" @click="suspend">
 					{{ t('llmchat', 'Suspend') }}
 				</NcButton>
 				<NcButton v-if="vm.status === 'stopped'" :disabled="!profileAllowed || vm.restart_required || vm.lifecycleBusy || busy" @click="resume">
@@ -212,6 +212,14 @@ export default {
 	},
 
 	computed: {
+		memoryMiB() {
+			return this.vm.actual_memory_mib ?? this.vm.memory_mib
+		},
+
+		is2048() {
+			return this.memoryMiB === 2048
+		},
+
 		profileAllowed() {
 			return this.vm.canUseVm(this.chat.activeProfile)
 		},

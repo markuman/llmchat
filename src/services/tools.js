@@ -808,8 +808,8 @@ function clampChars(value) {
 
 /**
  * Parse and, for VM calls, normalize the exact request shown in the dialog.
- * Bridge preparation reads metadata only; file contents and the guest stay
- * untouched until the user approves and executeTool() runs the request.
+ * Bridge preparation reads Nextcloud and, for export, guest metadata only as
+ * allowed by the spec. File contents are read/written only after approval.
  */
 export async function prepareToolCall(call, options = {}) {
 	const name = call.function?.name ?? ''

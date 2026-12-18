@@ -253,6 +253,7 @@ namespace {
 		[$controller] = vmPageFixture(
 			[
 				'searxng_url' => 'https://search.example/',
+				'vm_enabled' => true,
 				'vm_network' => 'allowlist',
 				'vm_wisp_url' => 'wss://wisp.example:8443/path?ignored=1',
 				'vm_network_allowlist' => 'guest.example:443',
@@ -271,6 +272,18 @@ namespace {
 		checkVmPage(!in_array('https://guest.example', $csp?->connectDomains ?? [], true), 'guest target leaked into CSP');
 		checkVmPage($csp?->wasmAllowed === true, 'WASM CSP regressed with external sources');
 		checkVmPage($csp?->workerDomains === ["'self'"], 'worker CSP regressed with external sources');
+	});
+
+	runVmPageTest('master-off keeps a configured WISP origin out of connect-src', static function (): void {
+		[$controller] = vmPageFixture([
+			'vm_enabled' => false,
+			'vm_network' => 'allowlist',
+			'vm_wisp_url' => 'wss://wisp.example/wisp',
+			'vm_network_allowlist' => 'guest.example:443',
+		]);
+		$csp = $controller->index()->getContentSecurityPolicy();
+		checkVmPage($csp?->connectDomains === [], 'master-off page gained a WISP connect source');
+		checkVmPage($csp?->wasmAllowed === true, 'master-off removed WASM CSP');
 	});
 
 	runVmPageTest('valid manifest is provided separately from mutable settings', static function (): void {

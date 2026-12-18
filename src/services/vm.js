@@ -7,7 +7,7 @@
 /* eslint @stylistic/max-statements-per-line: off, jsdoc/require-jsdoc: off, jsdoc/require-param: off, jsdoc/require-param-description: off, jsdoc/require-param-type: off */
 
 import { vmImageFingerprint } from './vmImage.js'
-import { createVmQueue, vmAbortError } from './vmQueue.js'
+import { createVmQueue, vmAbortError, vmStaleError } from './vmQueue.js'
 
 export const VM_MEMORY_SIZES = Object.freeze([256, 512, 1024, 2048])
 export const VM_DEFAULT_TIMEOUT_MS = 30_000
@@ -17,6 +17,7 @@ export const VM_MAX_INPUT_BYTES = 64 * 1024
 export const VM_MAX_OUTPUT_CHARS = 24_000
 export const VM_MAX_TERMINAL_WRITE_BYTES = 64 * 1024
 export const VM_TERMINAL_BUFFER_CHARS = 2_000_000
+export const VM_TERMINAL_FLUSH_CHARS = 64 * 1024
 export const VM_BOOT_TIMEOUT_MS = 180_000
 export const VM_SNAPSHOT_TIMEOUT_MS = 180_000
 
@@ -35,6 +36,7 @@ const JOB_RPC_TYPES = Object.freeze({
 })
 const FILE_JOB_KINDS = new Set([...BRIDGE_KINDS, FILE_STAT_KIND])
 const FILE_RPC_TYPES = new Set(['fileImport', 'fileExport', 'fileStat'])
+const LIFECYCLE_RPC_TYPES = new Set(['boot', 'restore', 'snapshot', 'stop', 'reset'])
 
 export class VmPermissionError extends Error {
 	constructor(message = 'vm permission denied') {
@@ -51,8 +53,8 @@ export class VmOwnershipError extends Error {
 }
 
 export class VmRestartRequiredError extends Error {
-	constructor() {
-		super('vm settings changed; an explicit restart is required')
+	constructor(message = 'vm settings changed; an explicit restart is required') {
+		super(message)
 		this.name = 'VmRestartRequiredError'
 	}
 }
@@ -94,14 +96,15 @@ function allowlist(value) {
 		rules = value.map((rule) => `${rule.host}:${rule.port}`)
 	} else {
 		if (typeof value !== 'string') { throw new Error('invalid vm allowlist') }
-		rules = value.split('\n')
+		const input = value.trim()
+		rules = input === '' ? [] : input.split('\n')
 	}
 	if (rules.length > 100) { throw new Error('vm allowlist has more than 100 lines') }
 	const seen = new Set()
 	const normalized = []
 	for (const raw of rules) {
 		const line = String(raw).trim()
-		if (!line) { continue }
+		if (!line) { throw new Error('empty lines are not allowed in the vm allowlist') }
 		const match = /^([^:]+):(80|443)$/.exec(line)
 		if (!match) { throw new Error(`invalid vm allowlist rule: ${line}`) }
 		const rule = { host: hostname(match[1]), port: Number(match[2]) }
@@ -487,6 +490,7 @@ export function createVmService(options = {}) {
 	let bootSequence = 0
 	let lastBootTransition = null
 	let internalLifecycle = false
+	let approvalPending = false
 	let idleTimer = null
 	const pending = new Map()
 	const terminals = new Map()
@@ -673,6 +677,28 @@ export function createVmService(options = {}) {
 		entry.timer = setTimer(() => fileRpcCleanupDeadline(entry), VM_RPC_CANCEL_TIMEOUT_MS)
 	}
 
+	function failLifecycleRequest(entry, error) {
+		if (pending.get(entry.requestId) !== entry || entry.generation !== generation) { return }
+		const source = worker
+		worker = null
+		capability = null
+		try { source?.terminate() } catch { /* the generation is invalid either way */ }
+		generation++
+		activeBootSignature = null
+		clearTerminals()
+		queue.clearPending('vm lifecycle failure invalidated queued jobs')
+		publish({
+			generation,
+			status: 'error',
+			restart_required: true,
+			last_error: error.message,
+			pty_status: 'ended',
+		})
+		for (const pendingEntry of [...pending.values()]) {
+			settleRequest(pendingEntry, pendingEntry === entry ? error : vmStaleError('vm worker terminated'))
+		}
+	}
+
 	function sendRpc(type, payload, {
 		signal,
 		timeoutMs = 30_000,
@@ -682,12 +708,13 @@ export function createVmService(options = {}) {
 		generation: requestGeneration = generation,
 	} = {}) {
 		if (!worker || !owner) { return Promise.reject(new Error('vm worker is not available')) }
-		if (requestGeneration !== generation) { return Promise.reject(vmAbortError('stale vm generation')) }
+		if (requestGeneration !== generation) { return Promise.reject(vmStaleError('stale vm generation')) }
 		if (signal?.aborted) { return Promise.reject(vmAbortError(signal.reason)) }
 		const requestId = randomUUID()
 		return new Promise((resolve, reject) => {
 			const entry = {
 				requestId,
+				type,
 				generation: requestGeneration,
 				sessionId,
 				resolve,
@@ -701,14 +728,22 @@ export function createVmService(options = {}) {
 			}
 			entry.onAbort = () => {
 				const error = vmAbortError(signal.reason)
-				if (type === 'exec') { error.needsRestart = true }
-				failRequest(entry, error, FILE_RPC_TYPES.has(type))
+				if (LIFECYCLE_RPC_TYPES.has(type)) {
+					failLifecycleRequest(entry, error)
+					return
+				}
+				// The worker reports whether the process tree actually ended. Never
+				// force a fresh boot merely because the user pressed stop.
+				failRequest(entry, error, FILE_RPC_TYPES.has(type) || type === 'exec')
 			}
 			entry.timer = setTimer(() => {
 				const error = new Error(`vm ${type} timed out`)
 				error.name = 'TimeoutError'
-				if (type === 'exec') { error.needsRestart = true }
-				failRequest(entry, error, FILE_RPC_TYPES.has(type))
+				if (LIFECYCLE_RPC_TYPES.has(type)) {
+					failLifecycleRequest(entry, error)
+					return
+				}
+				failRequest(entry, error, FILE_RPC_TYPES.has(type) || type === 'exec')
 			}, timeoutMs)
 			pending.set(requestId, entry)
 			signal?.addEventListener('abort', entry.onAbort, { once: true })
@@ -728,15 +763,32 @@ export function createVmService(options = {}) {
 		})
 	}
 
-	function terminalAllowed(terminal, profile = activeProfile ?? terminal.profile) {
+	function terminalAllowed(profile = activeProfile) {
 		return Boolean(settings.enabled && !state.restart_required && state.supported === true && state.ownership === 'owner'
 			&& profile && Array.isArray(profile.enabled_tools) && profile.enabled_tools.includes('linux_vm'))
+	}
+
+	function flushTerminal(terminal, chunk, replay = false) {
+		if (terminal.flushTimer !== null || terminal.generation !== generation || !terminal.buffer || !terminalAllowed()) { return }
+		const listeners = terminalListeners.get(terminal.clientSessionId)
+		if (!listeners?.size) { return }
+		const deliver = terminal.buffer.slice(0, VM_TERMINAL_FLUSH_CHARS)
+		terminal.buffer = terminal.buffer.slice(deliver.length)
+		for (const listener of listeners) {
+			try { listener({ type: 'chunk', ...chunk, text: deliver, replay }) } catch { /* best effort */ }
+		}
+		if (terminal.buffer && terminalListeners.get(terminal.clientSessionId)?.size) {
+			terminal.flushTimer = setTimer(() => {
+				terminal.flushTimer = null
+				flushTerminal(terminal, chunk)
+			}, 0)
+		}
 	}
 
 	function terminalChunk(message) {
 		const terminal = terminals.get(message.sessionId)
 		if (!terminal || terminal.generation !== message.generation) { return }
-		if (!terminalAllowed(terminal)) {
+		if (!terminalAllowed()) {
 			// Do not replay sensitive output after a profile/master-switch revocation.
 			terminal.buffer = ''
 			if (Number.isInteger(message.payload?.seq)) { terminal.lastSeq = message.payload.seq }
@@ -746,18 +798,11 @@ export function createVmService(options = {}) {
 		if (!Number.isInteger(chunk.seq) || chunk.seq <= terminal.lastSeq) { return }
 		terminal.lastSeq = chunk.seq
 		const text = typeof chunk.text === 'string' ? chunk.text : ''
-		const listenersForTerminal = terminalListeners.get(message.sessionId)
-		if (!listenersForTerminal?.size) {
-			const buffered = (terminal.buffer ?? '') + text
-			const excess = Math.max(0, buffered.length - VM_TERMINAL_BUFFER_CHARS)
-			if (excess > 0) { terminal.droppedBytes += bytes(buffered.slice(0, excess)) }
-			terminal.buffer = buffered.slice(-VM_TERMINAL_BUFFER_CHARS)
-		} else {
-			terminal.buffer = ''
-			for (const listener of listenersForTerminal) {
-				try { listener({ type: 'chunk', ...chunk, text }) } catch { /* best effort */ }
-			}
-		}
+		const buffered = (terminal.buffer ?? '') + text
+		const excess = Math.max(0, buffered.length - VM_TERMINAL_BUFFER_CHARS)
+		if (excess > 0) { terminal.droppedBytes += bytes(buffered.slice(0, excess)) }
+		terminal.buffer = buffered.slice(-VM_TERMINAL_BUFFER_CHARS)
+		flushTerminal(terminal, chunk)
 		noteActivity()
 	}
 
@@ -805,7 +850,12 @@ export function createVmService(options = {}) {
 		}
 		if (message.type === 'error') {
 			if (entry.failure && message.payload?.needsRestart) { entry.failure.needsRestart = true }
-			settleRequest(entry, entry.failure ?? errorFromPayload(message.payload))
+			const failure = entry.failure ?? errorFromPayload(message.payload)
+			if (LIFECYCLE_RPC_TYPES.has(entry.type) && !message.payload?.recoverable) {
+				failLifecycleRequest(entry, failure)
+			} else {
+				settleRequest(entry, failure)
+			}
 		}
 	}
 
@@ -871,11 +921,11 @@ export function createVmService(options = {}) {
 
 	function noteActivity() {
 		clearIdle()
-		if (!settings.enabled || settings.idleMinutes === 0 || internalLifecycle || state.restart_required
+		if (!settings.enabled || settings.idleMinutes === 0 || internalLifecycle || approvalPending || state.restart_required
 			|| !['ready', 'running'].includes(state.status)) { return }
 		idleTimer = setTimer(() => {
 			idleTimer = null
-			if (state.status === 'running' || queue.busy || internalLifecycle) { return }
+			if (state.status === 'running' || queue.busy || internalLifecycle || approvalPending) { return }
 			const operation = settings.memoryMiB === 2048 ? stopInternal(true) : suspendInternal(true)
 			operation.catch((error) => publish({ last_error: error.message }))
 		}, settings.idleMinutes * 60_000)
@@ -889,8 +939,16 @@ export function createVmService(options = {}) {
 		}
 	}
 
+	function clearTerminalTimers() {
+		for (const terminal of terminals.values()) {
+			if (terminal.flushTimer !== null) { clearTimer(terminal.flushTimer) }
+			terminal.flushTimer = null
+		}
+	}
+
 	function clearTerminals() {
 		notifyTerminalReset(false)
+		clearTerminalTimers()
 		terminals.clear()
 		terminalListeners.clear()
 	}
@@ -899,13 +957,14 @@ export function createVmService(options = {}) {
 		activeBootSignature = requestedSignature
 		if (result.restored) {
 			notifyTerminalReset(true)
+			clearTerminalTimers()
 			terminals.clear()
 			const attached = new Set((result.terminals ?? []).map((item) => item.clientSessionId))
 			for (const sessionId of terminalListeners.keys()) {
 				if (!attached.has(sessionId)) { terminalListeners.delete(sessionId) }
 			}
 			for (const item of result.terminals ?? []) {
-				terminals.set(item.clientSessionId, { ...item, generation, status: 'ready', lastSeq: 0, droppedBytes: 0, buffer: '' })
+				terminals.set(item.clientSessionId, { ...item, generation, status: 'ready', lastSeq: 0, droppedBytes: 0, buffer: '', flushTimer: null })
 			}
 		} else {
 			clearTerminals()
@@ -1006,7 +1065,6 @@ export function createVmService(options = {}) {
 		await assertAccess('vm_boot', context)
 		const report = await checkSupport()
 		if (!report.ok) { throw new VmPermissionError(report.problems.join('; ')) }
-		await acquireOwnership()
 		if (bootPromise) { return bootPromise }
 		const currentSignature = signature()
 		if (state.restart_required || (activeBootSignature && activeBootSignature !== currentSignature)) {
@@ -1016,7 +1074,16 @@ export function createVmService(options = {}) {
 		bootPromise = (async () => {
 			internalLifecycle = true
 			try {
-				return await queue.exclusive(() => {
+				return await queue.exclusive(async () => {
+					await acquireOwnership()
+					// restart() has its own lifecycle slot and does not share
+					// bootPromise. Re-check after the queue wait so a completed
+					// restart is reused instead of booting a second kernel.
+					const latestSignature = signature()
+					if (state.restart_required || (activeBootSignature && activeBootSignature !== latestSignature)) {
+						throw new VmRestartRequiredError()
+					}
+					if (activeBootSignature && ['ready', 'running'].includes(state.status)) { return getState() }
 					const kind = state.status === 'suspended' ? 'restore' : 'boot'
 					lastBootTransition = {
 						sequence: ++bootSequence,
@@ -1052,7 +1119,7 @@ export function createVmService(options = {}) {
 		worker = null
 		capability = null
 		if (source) { source.terminate() }
-		for (const entry of [...pending.values()]) { settleRequest(entry, vmAbortError('vm worker terminated')) }
+		for (const entry of [...pending.values()]) { settleRequest(entry, vmStaleError('vm worker terminated')) }
 	}
 
 	function fileRpcCleanupDeadline(entry) {
@@ -1077,7 +1144,7 @@ export function createVmService(options = {}) {
 		for (const pendingEntry of [...pending.values()]) {
 			settleRequest(pendingEntry, pendingEntry === entry
 				? failure
-				: vmAbortError('file rpc cleanup deadline terminated the vm worker'))
+				: vmStaleError('file rpc cleanup deadline terminated the vm worker'))
 		}
 	}
 
@@ -1192,10 +1259,15 @@ export function createVmService(options = {}) {
 
 	async function resetDataDisk() {
 		assertConfiguration()
+		// Deny before queue.exclusive() invalidates unrelated work; recheck after
+		// the wait because the active profile may change meanwhile.
 		await assertAccess('vm_reset')
-		await acquireOwnership()
 		clearIdle()
 		return queue.exclusive(async () => {
+			// Acquire after the lifecycle wait: a previous reset may have released
+			// the tab lock while this intent was queued.
+			await assertAccess('vm_reset')
+			await acquireOwnership()
 			internalLifecycle = true
 			try {
 				generation++
@@ -1246,7 +1318,7 @@ export function createVmService(options = {}) {
 		const topGeneration = job.approvedGeneration
 		const contextGeneration = context.approvedGeneration
 		if (topGeneration !== undefined && contextGeneration !== undefined && topGeneration !== contextGeneration) {
-			throw vmAbortError('conflicting approved vm generations')
+			throw vmStaleError('conflicting approved vm generations')
 		}
 		const approvedGeneration = topGeneration ?? contextGeneration
 		const topAllow = job.allowInitialBoot
@@ -1271,11 +1343,11 @@ export function createVmService(options = {}) {
 		// boot. approvedGeneration is rebound to that value at enqueue time; both
 		// checks together discard every job queued across a later lifecycle change.
 		if (job.generation !== generation || job.approvedGeneration !== generation) {
-			throw vmAbortError('stale vm job generation')
+			throw vmStaleError('stale vm job generation')
 		}
 		await assertAccess(job.kind, job.context, { ownership: true })
 		if (job.generation !== generation || job.approvedGeneration !== generation) {
-			throw vmAbortError('stale vm job generation')
+			throw vmStaleError('stale vm job generation')
 		}
 		noteActivity()
 		logActivity({ ...job, status: 'running' })
@@ -1338,7 +1410,7 @@ export function createVmService(options = {}) {
 	async function enqueueFinite(job) {
 		const kind = job?.kind
 		if (!Object.hasOwn(JOB_RPC_TYPES, kind)) { throw new Error(`unsupported vm job kind: ${kind}`) }
-		if (internalLifecycle || queue.lifecycle) { throw vmAbortError('vm lifecycle operation in progress') }
+		if (internalLifecycle || queue.lifecycle) { throw vmStaleError('vm lifecycle operation in progress') }
 		const supplied = job.context ?? {}
 		const context = {
 			...supplied,
@@ -1349,7 +1421,7 @@ export function createVmService(options = {}) {
 		// A job arriving after its approved generation is already late. The sole
 		// exception is completed below: this enqueue may perform one fresh boot.
 		if (approval && approval.approvedGeneration !== generation) {
-			throw vmAbortError('vm generation changed after approval')
+			throw vmStaleError('vm generation changed after approval')
 		}
 		const sequenceBeforeBoot = bootSequence
 		const bootResult = await ensureBooted(context)
@@ -1362,11 +1434,11 @@ export function createVmService(options = {}) {
 				&& ['idle', 'stopped'].includes(transition.fromStatus)
 				&& transition.kind === 'boot'
 				&& bootResult?.restored !== true
-			if (!permittedInitialBoot) { throw vmAbortError('vm generation changed after approval') }
+			if (!permittedInitialBoot) { throw vmStaleError('vm generation changed after approval') }
 		}
 		const boundGeneration = generation
 		await assertAccess(kind, context, { ownership: true })
-		if (generation !== boundGeneration) { throw vmAbortError('vm generation changed before queueing') }
+		if (generation !== boundGeneration) { throw vmStaleError('vm generation changed before queueing') }
 		return queue.add({
 			source: job.source ?? context.source ?? 'user',
 			kind,
@@ -1471,6 +1543,7 @@ export function createVmService(options = {}) {
 				lastSeq: 0,
 				droppedBytes: 0,
 				buffer: '',
+				flushTimer: null,
 			}
 			terminals.set(clientSessionId, terminal)
 			try {
@@ -1535,6 +1608,7 @@ export function createVmService(options = {}) {
 		try {
 			if (terminal.status === 'ready') { await rpc('ptyClose', {}, { sessionId, timeoutMs: 10_000 }) }
 		} finally {
+			if (terminal.flushTimer !== null) { clearTimer(terminal.flushTimer) }
 			terminals.delete(sessionId)
 			terminalListeners.delete(sessionId)
 			publish({ pty_status: terminals.size ? 'ready' : 'closed' })
@@ -1555,7 +1629,7 @@ export function createVmService(options = {}) {
 		await assertAccess('vm_disk_info')
 		await acquireOwnership()
 		const result = await rpc('diskInfo', {}, { timeoutMs: 30_000 })
-		publish({ disk_usage: result.info?.bytes ?? null })
+		publish({ disk_usage: result.info?.bytes ?? result.openDisk?.bytes ?? null })
 		return result
 	}
 
@@ -1631,20 +1705,21 @@ export function createVmService(options = {}) {
 		subscribeTerminal(sessionId, listener, profile = activeProfile) {
 			const terminal = terminals.get(sessionId)
 			if (!terminal) { throw new Error('unknown terminal session') }
-			if (!terminalAllowed(terminal, profile ?? terminal.profile)) { throw new VmPermissionError('terminal permission denied') }
+			if (!terminalAllowed(profile)) { throw new VmPermissionError('terminal permission denied') }
 			if (!terminalListeners.has(sessionId)) { terminalListeners.set(sessionId, new Set()) }
 			const sessionListeners = terminalListeners.get(sessionId)
-			const first = sessionListeners.size === 0
 			const wrapped = (event) => {
-				if (terminalAllowed(terminal)) { listener(event) }
+				if (terminalAllowed()) { listener(event) }
 			}
 			sessionListeners.add(wrapped)
-			if (first && terminal.buffer && terminalAllowed(terminal)) {
-				const text = terminal.buffer
-				terminal.buffer = ''
-				wrapped({ type: 'chunk', stream: 'pty', seq: terminal.lastSeq, text, replay: true })
+			flushTerminal(terminal, { stream: 'pty', seq: terminal.lastSeq }, true)
+			return () => {
+				sessionListeners.delete(wrapped)
+				if (sessionListeners.size === 0 && terminal.flushTimer !== null) {
+					clearTimer(terminal.flushTimer)
+					terminal.flushTimer = null
+				}
 			}
-			return () => sessionListeners.delete(wrapped)
 		},
 		listTerminals: () => [...terminals.values()].map(publicTerminal),
 		suspend: () => suspendInternal(false),
@@ -1655,6 +1730,12 @@ export function createVmService(options = {}) {
 		snapshotInfo,
 		diskInfo,
 		abortOperation: (chatId, operationId) => queue.cancelOperation({ chatId, operationId }),
+		setApprovalPending(pending) {
+			const next = Boolean(pending)
+			if (approvalPending === next) { return }
+			approvalPending = next
+			if (approvalPending) { clearIdle() } else { noteActivity() }
+		},
 		setActiveProfile(profile) { activeProfile = copyProfile(profile) },
 		getState,
 		getOwnerContext: () => owner ? { ...owner } : null,

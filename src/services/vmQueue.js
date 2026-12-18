@@ -21,6 +21,15 @@ export function vmAbortError(reason = 'vm job aborted') {
 	return error
 }
 
+/** Internal invalidation: a normal tool error, not a user/chat abort. */
+export function vmStaleError(reason = 'vm job invalidated') {
+	const error = new Error(reason instanceof Error ? reason.message : String(reason))
+	error.name = 'VmStaleError'
+	if (reason !== undefined) { error.cause = reason }
+
+	return error
+}
+
 function publicJob(job) {
 	if (!job) { return null }
 	return {
@@ -75,7 +84,7 @@ export function createVmQueue({ run, onChange = () => { /* no-op */ }, maxPendin
 	}
 
 	function clearPending(reason = 'vm queue cleared') {
-		const error = vmAbortError(reason)
+		const error = vmStaleError(reason)
 		for (const entry of pending.splice(0)) { settle(entry, error) }
 		changed()
 	}
@@ -111,7 +120,7 @@ export function createVmQueue({ run, onChange = () => { /* no-op */ }, maxPendin
 			|| !Number.isInteger(job.generation)) {
 			return Promise.reject(new TypeError('invalid vm queue job'))
 		}
-		if (activeLifecycles > 0) { return Promise.reject(vmAbortError('vm lifecycle operation in progress')) }
+		if (activeLifecycles > 0) { return Promise.reject(vmStaleError('vm lifecycle operation in progress')) }
 		if (pending.length >= maxPending && (current !== null || pending.length > 0)) {
 			return Promise.reject(new VmQueueFullError(maxPending))
 		}
@@ -158,7 +167,7 @@ export function createVmQueue({ run, onChange = () => { /* no-op */ }, maxPendin
 		clearPending(reason)
 		if (current) {
 			current.controller.abort(new Error(String(reason)))
-			settle(current, vmAbortError(reason))
+			settle(current, vmStaleError(reason))
 		}
 	}
 
@@ -168,7 +177,7 @@ export function createVmQueue({ run, onChange = () => { /* no-op */ }, maxPendin
 		clearPending('vm lifecycle operation invalidated queued jobs')
 		if (abortCurrent && current) {
 			current.controller.abort(new Error('vm lifecycle operation'))
-			settle(current, vmAbortError('vm lifecycle operation'))
+			settle(current, vmStaleError('vm lifecycle operation'))
 		}
 
 		const result = lifecycleTail.then(async () => {

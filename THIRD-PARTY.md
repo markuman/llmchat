@@ -12,16 +12,22 @@ sync fix from PR #340). The upstream license texts are shipped as
 `assets/vm/notices/unkernel-LICENSE`, `assets/vm/notices/unkernel-LICENSE-MIT`
 and `assets/vm/notices/unkernel-THIRD-PARTY.md`. The SDK is MIT; the kernel
 and other bundled components retain their respective GPL and upstream
-licenses. Corresponding source, including patches and build recipes, is in
-`assets/vm/corresponding-source.tar.gz` with its manifest.
+licenses. Corresponding source, including patches and build recipes, is published
+separately from the app tarball and the rsync deploy. `build-release.sh` creates the
+versioned release assets `build/llmchat-<version>-corresponding-source.tar.gz` and
+`build/llmchat-<version>-corresponding-source-manifest.json` next to the app tarball.
+The app’s `assets/vm/manifest.json` records their byte sizes and SHA-256 hashes;
+`release_check.py` hashes the external files again and checks the nested source archive.
+Publish both sidecars together with `build/llmchat-<version>.tar.gz` and retain the
+`sha256sum` output produced by the release build.
 
 ## xterm.js
 
-`xterm` 5.3.0 and `@xterm/addon-fit` 0.11.0 are distributed under the MIT
+`@xterm/xterm` 5.5.0 and `@xterm/addon-fit` 0.11.0 are distributed under the MIT
 license. Their copyright and permission notices are reproduced below and are
 also included in the generated VM notices when the VM assets are built.
 
-### xterm 5.3.0
+### @xterm/xterm 5.5.0
 
 Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
 Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)

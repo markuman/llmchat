@@ -1,13 +1,23 @@
 #!/usr/bin/env python3
 # Prüfe das tatsächliche llmchat-release-tarball inklusive frontend und VM-assets.
-# Aufruf: python3 tools/vm/release_check.py build/llmchat-4.0.0.tar.gz llmchat 4.0.0
+# Aufruf: python3 tools/vm/release_check.py build/llmchat-4.0.0.tar.gz llmchat 4.0.0 \
+#             build/llmchat-4.0.0-corresponding-source.tar.gz \
+#             build/llmchat-4.0.0-corresponding-source-manifest.json
 import fnmatch
 import hashlib
 import json
-from pathlib import PurePosixPath
+import os
+from pathlib import Path, PurePosixPath
 import re
 import sys
 import tarfile
+
+
+DEFAULT_TARBALL_MAX_BYTES = 128 * 1024 * 1024
+SOURCE_SIDECARS = {
+    "corresponding-source": "corresponding-source.tar.gz",
+    "source-manifest": "corresponding-source-manifest.json",
+}
 
 
 # Same basename rules as .deployignore. Includes come first because rsync and
@@ -65,6 +75,16 @@ def fail(message):
     raise ValueError(message)
 
 
+def check_tarball_size(archive):
+    raw_limit = os.environ.get("TARBALL_MAX_BYTES", str(DEFAULT_TARBALL_MAX_BYTES))
+    if re.fullmatch(r"[0-9]+", raw_limit) is None:
+        fail("TARBALL_MAX_BYTES must be a non-negative integer")
+    limit = int(raw_limit)
+    size = Path(archive).stat().st_size
+    if size > limit:
+        fail(f"app tarball is {size} bytes; limit is {limit} bytes (TARBALL_MAX_BYTES)")
+
+
 def secret_name(name):
     for pattern, blocked in SECRET_RULES:
         if fnmatch.fnmatchcase(name, pattern):
@@ -117,6 +137,13 @@ def check_nested_source_secrets(fileobj):
                 fail(f"secret file in corresponding source: {name}")
 
 
+def hash_stream(fileobj):
+    digest = hashlib.sha256()
+    for block in iter(lambda: fileobj.read(1024 * 1024), b""):
+        digest.update(block)
+    return digest.hexdigest()
+
+
 def check_hash(tar, members, name, expected):
     if not isinstance(expected, dict) or not safe_name(expected.get("file", "")):
         fail(f"unsafe manifest asset: {name}")
@@ -126,13 +153,28 @@ def check_hash(tar, members, name, expected):
         fail(f"manifest asset missing from tarball: {filename}")
     if type(expected.get("bytes")) is not int or expected["bytes"] < 0 or member.size != expected["bytes"]:
         fail(f"manifest asset size mismatch: {filename}")
-    digest = hashlib.sha256()
     extracted = read_member(tar, members, filename)
-    for block in iter(lambda: extracted.read(1024 * 1024), b""):
-        digest.update(block)
-    hexdigest = digest.hexdigest()
+    hexdigest = hash_stream(extracted)
     if hexdigest != expected.get("sha256"):
         fail(f"manifest asset sha256 mismatch: {filename}")
+    return hexdigest
+
+
+def check_external_sidecar(path, expected, role):
+    filename = SOURCE_SIDECARS[role]
+    if not isinstance(expected, dict) or expected.get("file") != filename \
+            or not safe_name(expected.get("file", "")):
+        fail(f"VM manifest has an invalid {role} sidecar entry")
+    sidecar = Path(path)
+    if sidecar.is_symlink() or not sidecar.is_file():
+        fail(f"missing regular external sidecar: {sidecar}")
+    if type(expected.get("bytes")) is not int or expected["bytes"] < 0 \
+            or sidecar.stat().st_size != expected["bytes"]:
+        fail(f"external sidecar size mismatch: {sidecar}")
+    with sidecar.open("rb") as fileobj:
+        hexdigest = hash_stream(fileobj)
+    if hexdigest != expected.get("sha256"):
+        fail(f"external sidecar sha256 mismatch: {sidecar}")
     return hexdigest
 
 
@@ -188,9 +230,11 @@ def check_frontend(tar, members, prefix, app_id):
 
 
 def main(argv):
-    if len(argv) != 4:
-        fail("usage: release_check.py TARBALL APP_ID VERSION")
-    archive, app_id, version = argv[1:]
+    if len(argv) != 6:
+        fail("usage: release_check.py TARBALL APP_ID VERSION CORRESPONDING_SOURCE_TAR_GZ SOURCE_MANIFEST_JSON")
+    archive, app_id, version = argv[1:4]
+    sidecar_paths = argv[4:]
+    check_tarball_size(archive)
     prefix = app_id + "/"
     with tarfile.open(archive, "r:gz") as tar:
         members = {}
@@ -215,10 +259,12 @@ def main(argv):
             if not safe_name(relative):
                 fail(f"unsafe tarball path: {name}")
             parts = PurePosixPath(relative).parts
-            if any(part in {".git", ".github", ".worktrees", "node_modules", ".cache", "dist", "build"} for part in parts):
+            if parts[0] in {".git", ".github", ".worktrees", "node_modules", ".cache", "dist", "build"}:
                 fail(f"forbidden tarball path: {name}")
             if any(secret_name(part) for part in parts):
                 fail(f"secret file in tarball: {name}")
+            if PurePosixPath(relative).name in SOURCE_SIDECARS.values():
+                fail(f"corresponding source sidecar must be external to the app tarball: {name}")
             if relative == "vm.md" or relative.startswith("tools/vm/") or relative.startswith("src/"):
                 fail(f"build input shipped in tarball: {name}")
             if relative.endswith(".map") or relative.endswith(".tgz"):
@@ -242,15 +288,31 @@ def main(argv):
             fail("appinfo/info.xml version does not match release version")
 
         manifest = json.loads(read_member(tar, members, prefix + "assets/vm/manifest.json").read())
+        if not isinstance(manifest, dict):
+            fail("VM manifest is not an object")
         if manifest.get("manifest_version") != 1 or manifest.get("disk_format") != "r4":
             fail("unsupported VM manifest in tarball")
+        if manifest.get("migration") != "none":
+            fail("release requires migration 'none'; runtime migration is not implemented")
         assets = [manifest.get("sdk_module"), manifest.get("kernel"), manifest.get("image"), manifest.get("data_disk_template")]
-        for item in manifest.get("assets", []):
+        asset_entries = manifest.get("assets", [])
+        if not isinstance(asset_entries, list):
+            fail("invalid asset list in VM manifest")
+        source_assets = {}
+        for item in asset_entries:
             if not isinstance(item, dict):
                 fail("invalid asset entry in VM manifest")
-            # The npm sdk tarball is a build input and is never deployed.
-            if item.get("role") != "sdk":
+            role = item.get("role")
+            if role in SOURCE_SIDECARS:
+                if role in source_assets:
+                    fail(f"duplicate VM sidecar asset role: {role}")
+                source_assets[role] = item
+            # The npm sdk tarball and corresponding source are not deployed.
+            elif role != "sdk":
                 assets.append(item)
+        for role in SOURCE_SIDECARS:
+            if role not in source_assets:
+                fail(f"VM manifest has no {role} sidecar asset")
         for item in manifest.get("licenses", {}).get("files", []):
             assets.append(item)
         for item in assets:
@@ -297,17 +359,22 @@ def main(argv):
         if tree_hash.hexdigest() != version_hash:
             fail("sdk content hash does not match its directory")
 
-        source_manifest = json.loads(read_member(tar, members, prefix + "assets/vm/corresponding-source-manifest.json").read())
-        if source_manifest.get("complete") is not True:
-            fail("corresponding source is incomplete")
-        with read_member(tar, members, prefix + "assets/vm/corresponding-source.tar.gz") as source_archive:
-            check_nested_source_secrets(source_archive)
-    print(f"ok: {archive} ({len(members)} entries, frontend, VM hashes and release layout verified)")
+        sidecar_note = "external corresponding source not checked"
+        if sidecar_paths:
+            for role, path in zip(("corresponding-source", "source-manifest"), sidecar_paths):
+                check_external_sidecar(path, source_assets[role], role)
+            source_manifest = json.loads(Path(sidecar_paths[1]).read_bytes())
+            if not isinstance(source_manifest, dict) or source_manifest.get("complete") is not True:
+                fail("corresponding source is incomplete")
+            with Path(sidecar_paths[0]).open("rb") as source_archive:
+                check_nested_source_secrets(source_archive)
+            sidecar_note = "external sidecar hashes and nested secret rules verified"
+    print(f"ok: {archive} ({len(members)} entries, frontend, VM hashes and release layout verified; {sidecar_note})")
 
 
 if __name__ == "__main__":
     try:
         main(sys.argv)
-    except (ValueError, KeyError, TypeError, json.JSONDecodeError, tarfile.TarError) as error:
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError, tarfile.TarError) as error:
         print(f"release check failed: {error}", file=sys.stderr)
         raise SystemExit(1)

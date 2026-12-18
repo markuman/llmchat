@@ -7,6 +7,7 @@ import gzip
 import os
 from pathlib import Path, PurePosixPath
 import posixpath
+import re
 import shutil
 import sys
 import tarfile
@@ -66,6 +67,11 @@ def notices(args):
     out = Path(args.output_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     pin = pin_values(tools / "inputs.env")
+    app_version = os.environ.get("LLMCHAT_VERSION", "4.0.0")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", app_version):
+        raise ValueError(f"invalid LLMCHAT_VERSION: {app_version}")
+    source_sidecar = f"llmchat-{app_version}-corresponding-source.tar.gz"
+    manifest_sidecar = f"llmchat-{app_version}-corresponding-source-manifest.json"
     base = rows(tools / "base-packages.tsv", 5)
     added = rows(tools / "packages.lock", 8)
     merged = {parts[0]: parts for parts in base}
@@ -111,8 +117,8 @@ def notices(args):
         "",
         "die tabelle bildet den finalen paketstand: das gepinnte minirootfs plus die offline installierten pakete aus `packages.lock`.",
         "je paket steht der exakte aports-commit dabei. `master` oder ein beweglicher release-tag wird nicht als quelle verwendet.",
-        "maschinenlesbar: `packages.tsv`; vollständige quellen und prüfsummen: `../corresponding-source.tar.gz` und",
-        "`../corresponding-source-manifest.json`.",
+        "maschinenlesbar: `packages.tsv`; vollständige quellen und prüfsummen liegen als separate",
+        f"release-assets `{source_sidecar}` und `{manifest_sidecar}` neben dem app-tarball.",
         "",
         "| paket | version | lizenz | origin | aports-commit |",
         "| --- | --- | --- | --- | --- |",

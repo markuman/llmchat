@@ -37,7 +37,7 @@ export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
  */
 export const MAX_FILE_BYTES = 50 * 1024 * 1024
 /** reading a file is not a page fetch — a scan can be slow */
-const FILE_TIMEOUT_MS = 60000
+const FILE_TIMEOUT_MS = 120000
 
 /**
  * Byte count in the unit a human would use, for messages the model relays.
@@ -421,8 +421,8 @@ const PROPFIND_BODY = '<?xml version="1.0" encoding="UTF-8"?>'
 	+ '</d:prop></d:propfind>'
 
 const STAT_PROPFIND_BODY = '<?xml version="1.0" encoding="UTF-8"?>'
-	+ '<d:propfind xmlns:d="DAV:"><d:prop>'
-	+ '<d:getcontenttype/><d:getcontentlength/><d:getetag/><d:resourcetype/>'
+	+ '<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop>'
+	+ '<d:getcontenttype/><d:getcontentlength/><d:getetag/><d:resourcetype/><oc:permissions/>'
 	+ '</d:prop></d:propfind>'
 
 /**
@@ -515,11 +515,13 @@ function parseStatXml(xml) {
 		return null
 	}
 
+	const permissions = xmlText(prop, 'permissions')
 	return {
 		is_dir: isDir,
 		size: isDir ? null : size,
 		etag: xmlText(prop, 'getetag') || null,
 		mime: xmlText(prop, 'getcontenttype') || null,
+		...(permissions ? { permissions } : {}),
 	}
 }
 

@@ -1,10 +1,11 @@
 <template>
 	<NcDialog
 		:name="t('llmchat', 'VM file transfer')"
+		data-vm-ui
 		size="normal"
 		:closeOnClickOutside="false"
 		@closing="cancel">
-		<div class="vm-file" data-vm-ui>
+		<div class="vm-file">
 			<p>{{ t('llmchat', 'Copy exactly one regular file, up to 50 MiB. This is not a mount or synchronization.') }}</p>
 
 			<div class="vm-file__directions" role="group" :aria-label="t('llmchat', 'Transfer direction')">

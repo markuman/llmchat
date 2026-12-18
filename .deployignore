@@ -3,33 +3,35 @@
 # Rules use the first match. The built artefacts in js/, css/ and assets/vm/
 # MUST be transferred — nothing is built on the server.
 
-# dependencies and sources — build inputs, useless at runtime
-node_modules/
-src/
-package.json
-package-lock.json
-vite.config.js
+# dependencies and sources — root build inputs, useless at runtime. The leading
+# slash is intentional: similarly named documentation fixtures below other
+# directories are not root build inputs.
+/node_modules/
+/src/
+/package.json
+/package-lock.json
+/vite.config.js
 
 # linter configuration and caches — they only apply to src/ and lib/ in the
 # repository, and .php-cs-fixer.dist.php would even fatal at runtime because
 # it requires a vendor/ that is deliberately not shipped
-eslint.config.js
-psalm.xml
-.php-cs-fixer.dist.php
-.php-cs-fixer.cache
+/eslint.config.js
+/psalm.xml
+/.php-cs-fixer.dist.php
+/.php-cs-fixer.cache
 
 # psalm stubs — class definitions for analysis only. Shipping them would put a
 # second OCA\Files\Event\LoadAdditionalScriptsEvent on the server, which is
 # exactly the kind of thing that is fine until the day it is not.
-tests/
+/tests/
 
-# Never ship a composer/ directory: its presence switches off Nextcloud's
-# generic PSR-4 autoloader (AppManager::registerAutoloading), and without a
-# vendor/ next to it the app dies with a fatal error.
-composer.json
-composer.lock
-composer/
-vendor/
+# Never ship the app's root composer/ directory: its presence switches off
+# Nextcloud's generic PSR-4 autoloader (AppManager::registerAutoloading), and
+# without a vendor/ next to it the app dies with a fatal error.
+/composer.json
+/composer.lock
+/composer/
+/vendor/
 
 # sourcemaps — 11 of the 14 MB in js/, only useful with src/ present
 *.map
@@ -37,34 +39,38 @@ vendor/
 # Screenshots are referenced by URL, so the app store and GitHub fetch them
 # from the repository — shipping them would put 350 KB of documentation on
 # every installation. img/app.svg must stay: it is the navigation icon.
-img/[0-9]-*.png
+/img/[0-9]-*.png
 
 # release tooling and its output — build/ holds the store tarball plus an
 # unpacked copy of the whole app, so leaving it in would deploy a second
 # llmchat underneath the first one
-build/
-build-release.sh
-Makefile
-.cache/
-dist/
-.worktrees/
-tools/vm/
-vm.md
+/build/
+/build-release.sh
+/Makefile
+/.cache/
+/dist/
+/.worktrees/
+/tools/vm/
+/vm.md
 *.tgz
 
 # Executable frontend output lives in js/. Keep only the content-addressed VM
 # tree below assets/vm/; old workers and other root assets are stale output.
-+ assets/vm/
-assets/*
+# Corresponding source is published as versioned sidecars next to the tarball,
+# never as app assets. These two exclusions must precede the assets/vm include.
+/assets/vm/corresponding-source.tar.gz
+/assets/vm/corresponding-source-manifest.json
++ /assets/vm/
+/assets/*
 
 # repo noise
 # CHANGELOG.md stays: the app store parses it out of the release archive.
-.git
-.git/
-.github/
-.gitignore
-.deployignore
-nextcloud-llm-app-spec.md
+/.git
+/.git/
+/.github/
+/.gitignore
+/.deployignore
+/nextcloud-llm-app-spec.md
 
 # secrets — basename rules at any depth. These includes must precede the
 # corresponding excludes; broader directory exclusions above still win.

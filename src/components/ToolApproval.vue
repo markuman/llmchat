@@ -1,10 +1,11 @@
 <template>
 	<NcDialog
 		:name="t('llmchat', 'Allow this action?')"
+		data-vm-ui
 		:size="isVm ? 'large' : 'normal'"
 		:closeOnClickOutside="false"
 		@closing="deny">
-		<div class="approval" :data-vm-ui="isVm ? 'true' : null">
+		<div class="approval">
 			<p class="approval__intro">
 				{{ intro }}
 			</p>
@@ -45,7 +46,16 @@
 					{{ transferHint }}
 				</p>
 				<p class="approval__privacy">
-					{{ t('llmchat', 'stdout, stderr and a model-written final answer go to the configured LLM backend. The interactive pty is independent of this finite queue.') }}
+					{{ t('llmchat', 'All VM-authorized chats of this local user context share one workspace in this browser. Another profile with VM and optional bridge rights can read files from earlier chats; cwd is not a sandbox.') }}
+				</p>
+				<p class="approval__privacy">
+					{{ t('llmchat', 'stdout, stderr and model-written final answers go to the configured LLM backend. The interactive pty is independent of this finite queue.') }}
+				</p>
+				<p class="approval__privacy">
+					{{ t('llmchat', 'The Nextcloud bridge can copy content in both directions, but only one explicitly approved file at a time; it is not a mount or sync. There is no automatic synchronization with other devices.') }}
+				</p>
+				<p v-if="pending.vm?.network === 'allowlist'" class="approval__privacy">
+					{{ t('llmchat', 'With networking enabled, the WISP operator sees target names, ports and unencrypted HTTP traffic. TLS remains end-to-end in the guest; the allowlist is not content filtering.') }}
 				</p>
 			</template>
 

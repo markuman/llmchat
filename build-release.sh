@@ -55,17 +55,37 @@ for file in LICENSE LICENSE-MIT THIRD-PARTY.md; do
 	[[ -f "$file" ]] || { echo "missing license file: $file" >&2; exit 1; }
 done
 
-# Save migration history before clean removes assets/vm. An initial release
-# without any previous manifest needs the same explicit opt-in as make vm-assets.
+# Never invent migration history from the checkout. Clean removes assets/, so an
+# explicit previous manifest must be a saved file outside that generated tree.
 previous="${PREVIOUS_MANIFEST:-}"
-if [[ -f assets/vm/manifest.json ]]; then
-	previous="${PWD}/.cache/vm-release-previous-manifest.json"
-	mkdir -p .cache
-	cp assets/vm/manifest.json "$previous"
-elif [[ -z "$previous" && "${VM_ALLOW_INITIAL_R4:-0}" != 1 ]]; then
+if [[ -f assets/vm/manifest.json && -z "$previous" ]]; then
+	echo "release rebuild with an existing VM manifest requires explicit PREVIOUS_MANIFEST=/path/to/saved-previous.json" >&2
+	exit 1
+fi
+if [[ -n "$previous" ]]; then
+	if [[ ! -f "$previous" ]]; then
+		echo "previous manifest not found: $previous" >&2
+		exit 1
+	fi
+	previous="$(realpath -m "$previous")"
+	case "$previous" in
+		"${PWD}/assets"|"${PWD}/assets"/*)
+			echo "PREVIOUS_MANIFEST must be outside assets; the release clean removes that directory" >&2
+			exit 1
+			;;
+	esac
+elif [[ "${VM_ALLOW_INITIAL_R4:-0}" != 1 ]]; then
 	echo "initial release requires VM_ALLOW_INITIAL_R4=1; updates require PREVIOUS_MANIFEST" >&2
 	exit 1
 fi
+
+previous_copy=''
+if [[ -n "$previous" ]]; then
+	previous_copy="$(mktemp "${TMPDIR:-/tmp}/llmchat-previous.XXXXXX")"
+	cp "$previous" "$previous_copy"
+	previous="$previous_copy"
+fi
+trap '[[ -z "$previous_copy" ]] || rm -f "$previous_copy"' EXIT
 
 # A release is always tested and rebuilt from clean generated directories.
 # The VM recipe is intentionally separate from the quick `make build` path.
@@ -93,10 +113,16 @@ rsync -a \
 	./ "${BUILD_DIR}/${APP_ID}/"
 
 TARBALL="${BUILD_DIR}/${APP_ID}-${VERSION}.tar.gz"
+SOURCE_SIDECAR="${BUILD_DIR}/${APP_ID}-${VERSION}-corresponding-source.tar.gz"
+SOURCE_MANIFEST_SIDECAR="${BUILD_DIR}/${APP_ID}-${VERSION}-corresponding-source-manifest.json"
 tar -czf "${TARBALL}" -C "${BUILD_DIR}" "${APP_ID}"
+cp assets/vm/corresponding-source.tar.gz "${SOURCE_SIDECAR}"
+cp assets/vm/corresponding-source-manifest.json "${SOURCE_MANIFEST_SIDECAR}"
 
-echo "==> verifying archive layout, VM assets and licenses"
-python3 tools/vm/release_check.py "${TARBALL}" "${APP_ID}" "${VERSION}"
+echo "==> verifying archive layout, size limit, VM assets, external sidecars and licenses"
+python3 tools/vm/release_check.py "${TARBALL}" "${APP_ID}" "${VERSION}" \
+	"${SOURCE_SIDECAR}" "${SOURCE_MANIFEST_SIDECAR}"
+sha256sum "${TARBALL}" "${SOURCE_SIDECAR}" "${SOURCE_MANIFEST_SIDECAR}"
 LISTING="$(tar -tzf "${TARBALL}")"
 echo "    $(du -h "${TARBALL}" | cut -f1)  $(wc -l <<<"${LISTING}") entries"
 
@@ -116,5 +142,7 @@ fi
 
 echo
 echo "==> done: ${TARBALL}"
-echo "    upload it somewhere stable (a GitHub release asset works) and"
-echo "    submit the URL at https://apps.nextcloud.com/developer/apps/releases/new"
+echo "    sidecars: ${SOURCE_SIDECAR}"
+echo "             ${SOURCE_MANIFEST_SIDECAR}"
+echo "    publish all three versioned assets together and keep the sha256 output above."
+echo "    submit the app tarball URL at https://apps.nextcloud.com/developer/apps/releases/new"

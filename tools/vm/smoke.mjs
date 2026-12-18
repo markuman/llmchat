@@ -83,7 +83,7 @@ try {
 
     const helper = "/usr/local/sbin/llmchat-vm-file";
     const first = Uint8Array.from({ length: 256 }, (_, i) => i);
-    let result = await exec(helper, ["import", "nested/bin.dat", "0"], {
+    let result = await exec(helper, ["import", "nested/bin.dat", "0", String(first.length)], {
         input: first, encoding: "buffer", maxBuffer: 1024, user: "root",
     });
     assert.equal(result.stdout.length, 0);
@@ -93,13 +93,13 @@ try {
     });
     assert.equal(result.exitCode, 0, result.stderr);
     assert.ok(Buffer.from(result.stdout).equals(Buffer.from(first)));
-    result = await vm.exec(helper, ["import", "nested/bin.dat", "0"], {
+    result = await vm.exec(helper, ["import", "nested/bin.dat", "0", "1"], {
         input: new Uint8Array([9]), encoding: "buffer", maxBuffer: 1024, user: "root",
     });
     assert.equal(result.exitCode, 4, "overwrite:false must return 4");
 
     const second = Uint8Array.from([0, 255, 17, 0, 42, 99]);
-    await exec(helper, ["import", "nested/bin.dat", "1"], {
+    await exec(helper, ["import", "nested/bin.dat", "1", String(second.length)], {
         input: second, encoding: "buffer", maxBuffer: 1024, user: "root",
     });
     result = await vm.exec(helper, ["export", "nested/bin.dat"], {
@@ -113,8 +113,8 @@ try {
     for (const args of [
         ["export", "link"],
         ["export", "../escape"],
-        ["import", "dirlink/pwn", "1"],
-        ["import", "link", "1"],
+        ["import", "dirlink/pwn", "1", "1"],
+        ["import", "link", "1", "1"],
     ]) {
         result = await vm.exec(helper, args, {
             input: new Uint8Array([1]), encoding: "buffer", maxBuffer: 1024, user: "root",

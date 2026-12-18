@@ -54,6 +54,7 @@ function isConversation(message) {
  * too. Beyond that it is an interrogation, not a clarification.
  */
 const MAX_ASK_USER_CALLS = 2
+const VM_TOOL_NAMES = new Set(['vm_exec', 'vm_bash', 'vm_import_file', 'vm_export_file'])
 
 /**
  * Appends the skill catalogue to a profile's system prompt (issue #17).
@@ -336,6 +337,7 @@ export const useChatStore = defineStore('chat', {
 			if (this.operationId !== context.id) {
 				return
 			}
+			useVmStore().setApprovalPending(false)
 			useVmStore().abortOperation(context.chatId, context.id)
 			this.operationId = null
 			this.operationChatId = null
@@ -1095,6 +1097,7 @@ export const useChatStore = defineStore('chat', {
 		resolveApproval(approved) {
 			const pending = this.pendingApproval
 			this.pendingApproval = null
+			useVmStore().setApprovalPending(false)
 			pending?.resolve(approved)
 		},
 
@@ -1117,6 +1120,7 @@ export const useChatStore = defineStore('chat', {
 			const entry = mcp.describeFunction(call.function.name)
 
 			return new Promise((resolve) => {
+				useVmStore().setApprovalPending(true)
 				this.pendingApproval = markRaw({
 					name: call.function.name,
 					args,
@@ -1420,9 +1424,18 @@ export const useChatStore = defineStore('chat', {
 						if (error?.name === 'AbortError') {
 							throw error
 						}
+						const vmCall = VM_TOOL_NAMES.has(call.function.name)
+						if (vmCall) {
+							// Metadata preflight is allowed by the spec, but its errors
+							// must not become a Nextcloud/guest existence oracle for the model.
+							showWarning(error.message ?? 'vm request preparation failed')
+						}
+						const message = vmCall
+							? 'the vm request could not be prepared; approve a current request again'
+							: (error.message ?? 'tool preparation failed')
 						outcome = {
-							content: JSON.stringify({ error: error.message ?? 'tool preparation failed' }),
-							summary: `${call.function.name} failed: ${error.message ?? 'tool preparation failed'}`,
+							content: JSON.stringify({ error: message }),
+							summary: `${call.function.name} failed: ${message}`,
 						}
 					}
 					if (signal.aborted) {
