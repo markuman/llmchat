@@ -100,6 +100,7 @@ function resetHarness() {
 			return harness.vmAdapter
 		},
 		canBridge: () => harness.vmBridge,
+		setApprovalPending: () => {},
 		abortOperation: (chatId, operationId) => {
 			harness.calls.vmAborts.push({ chatId, operationId })
 		},

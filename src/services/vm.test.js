@@ -158,7 +158,7 @@ function processResult({ stdout = [''], stderr = [''], ended = null } = {}) {
 	}
 }
 
-function binaryProcess({ stdout = [], stderr = [], ended = null } = {}) {
+function binaryProcess({ stdout = [], stderr = [], ended = null, inputLimit = Infinity } = {}) {
 	const input = []
 	let closed = false
 	return {
@@ -169,7 +169,8 @@ function binaryProcess({ stdout = [], stderr = [], ended = null } = {}) {
 			stderr: readable(stderr),
 			stdin: new WritableStream({
 				write(chunk) {
-					input.push(typeof chunk === 'string' ? encoder.encode(chunk) : chunk.slice())
+					const bytes = typeof chunk === 'string' ? encoder.encode(chunk) : chunk.slice()
+					input.push(bytes.slice(0, inputLimit))
 				},
 				close() { closed = true },
 			}),
@@ -300,10 +301,15 @@ async function workerHarness(options = {}) {
 					image: image.image.kwImage,
 					sha256: image.image.sha256,
 				},
-				exited: new Promise(() => {}),
+				exited: options.kernelExited ?? new Promise(() => {}),
 				stats: () => ({ cpus: 1 }),
 				async sync() { calls.sync++; return options.syncResult ?? true },
-				async stop() { calls.stop++; return { kind: 'stopped', code: 0, reason: 'test' } },
+				async stop() {
+					calls.stop++
+					if (options.stopError) { throw options.stopError }
+					options.onStop?.()
+					return { kind: 'stopped', code: 0, reason: 'test' }
+				},
 				async exec(file, args, execOptions) {
 					calls.exec.push({ file, args, options: execOptions })
 					if (options.execHook) { return options.execHook(file, args, execOptions) }
@@ -504,7 +510,7 @@ function fakeWorker(options = {}) {
 					} else if (message.type === 'stop') {
 						payload = options.stopHandler ? await options.stopHandler(message) : { stopped: true }
 					} else if (message.type === 'reset') {
-						payload = { reset: true }
+						payload = options.resetHandler ? await options.resetHandler(message) : { reset: true }
 					} else if (message.type === 'ptyOpen') {
 						payload = { ptySessionId: `guest-${message.sessionId}`, cols: 80, rows: 24 }
 					} else if (message.type === 'ptyWrite') {
@@ -514,7 +520,7 @@ function fakeWorker(options = {}) {
 					} else if (message.type === 'ptyClose') {
 						payload = { closed: true }
 					} else if (message.type === 'snapshot') {
-						payload = { usage: 50, meta: { format: 1 } }
+						payload = options.snapshotHandler ? await options.snapshotHandler(message) : { usage: 50, meta: { format: 1 } }
 					} else if (message.type === 'snapshotInfo') {
 						payload = { meta: null, usage: 0 }
 					} else if (message.type === 'diskInfo') {
@@ -541,7 +547,7 @@ async function serviceHarness(options = {}) {
 		supportCheck: options.supportCheck ?? (async () => ({ ok: true, problems: [] })),
 		randomUUID: () => `00000000-0000-4000-8000-${String(++uuid).padStart(12, '0')}`,
 		workerFactory: () => {
-			const worker = options.worker ?? fakeWorker(options)
+			const worker = options.workerFactory ? options.workerFactory() : (options.worker ?? fakeWorker(options))
 			workers.push(worker)
 			return worker
 		},
@@ -620,6 +626,7 @@ test('settings and exec normalization are strict and drop free env', () => {
 		{ vm_network: 'allowlist', vm_wisp_url: 'wss://wisp.example', vm_network_allowlist: '127.0.0.1:80' },
 		{ vm_network: 'allowlist', vm_wisp_url: 'wss://wisp.example', vm_network_allowlist: '0x7f000001:80' },
 		{ vm_network: 'allowlist', vm_wisp_url: 'https://wisp.example', vm_network_allowlist: 'example.org:80' },
+		{ vm_network: 'allowlist', vm_wisp_url: 'wss://wisp.example', vm_network_allowlist: 'example.org:80\n\nexample.net:443' },
 		{ vm_memory_mib: 300 },
 	]) { assert.throws(() => normalizeVmSettings(invalid)) }
 	const normalized = normalizeExecRequest('vm_exec', {
@@ -719,7 +726,7 @@ test('worker boots inline with direct fail-closed opfs, fixed init/smoke and no 
 	assert.equal(result.restored, false)
 	assert.equal(harness.calls.open.length, 1)
 	assert.deepEqual(harness.calls.events.slice(0, 2), ['info', 'open'])
-	assert.equal(harness.calls.info[0].bytes, false)
+	assert.equal(harness.calls.info[0].bytes, true)
 	assert.equal(harness.calls.open[0].backend, 'opfs')
 	assert.equal(harness.calls.open[0].mode, 'persistent')
 	assert.equal(harness.calls.open[0].name, harness.owner.diskName)
@@ -878,13 +885,13 @@ test('runtime timeout returns partial output and marks process-tree cleanup nece
 		stderr,
 		stdin: new WritableStream(),
 		ended,
-		kill() {},
-		async close() {
+		kill() {
 			stdoutController.enqueue(encoder.encode('partial'))
 			stdoutController.close()
 			stderrController.close()
-			finish({ type: 'closed' })
+			finish({ type: 'signal', signal: 9 })
 		},
+		async close() {},
 	}
 	const harness = await workerHarness({ spawnFactory: () => fake })
 	await harness.start()
@@ -909,12 +916,12 @@ test('cancel aborts exec as AbortError instead of a normal tool result', async (
 		stderr: new ReadableStream({ start(controller) { stderrController = controller } }),
 		stdin: new WritableStream(),
 		ended,
-		kill() {},
-		async close() {
+		kill() {
 			stdoutController.close()
 			stderrController.close()
-			finish({ type: 'closed' })
+			finish({ type: 'signal', signal: 9 })
 		},
+		async close() {},
 	}
 	const harness = await workerHarness({ spawnFactory: () => fake })
 	await harness.start()
@@ -923,7 +930,7 @@ test('cancel aborts exec as AbortError instead of a normal tool result', async (
 		generation: 1,
 		requestId,
 	})
-	const rejection = assert.rejects(running, (error) => error.name === 'AbortError' && error.payload.needsRestart === true)
+	const rejection = assert.rejects(running, (error) => error.name === 'AbortError' && !error.payload.needsRestart)
 	await waitFor(() => harness.calls.spawn.length === 1)
 	await harness.call('cancel', { reason: 'user abort' }, { generation: 1, requestId }).catch(() => {})
 	await rejection
@@ -946,6 +953,105 @@ test('snapshot commits encoded blob plus meta, restores once and consumes the sn
 	assert.strictEqual(harness.calls.create.at(-1).restore, harness.baseSnapshot)
 	assert.equal((await harness.call('snapshotInfo', {}, { generation: 2 })).usage, 0)
 	assert.equal(harness.calls.reset.length, 0)
+})
+
+test('intentional snapshot stop does not emit an unexpected kernel exit', async () => {
+	const exited = deferred()
+	const harness = await workerHarness({
+		kernelExited: exited.promise,
+		snapshotHook: async (options) => {
+			await options.commit(harness.baseSnapshot, new AbortController().signal)
+			exited.resolve({ kind: 'stopped', code: 0, reason: 'snapshot complete' })
+			return harness.baseSnapshot
+		},
+	})
+	await harness.start()
+	const saved = await harness.call('snapshot', { commitTimeoutMs: 100, terminals: [] }, { generation: 1 })
+	assert.ok(saved.usage > 0)
+	assert.equal(harness.messages.some((message) => message.type === 'exit'), false)
+	assert.equal(harness.runtime.kernel, null)
+})
+
+test('panic during snapshot is not recoverable and is reported as kernel exit', async () => {
+	const exited = deferred()
+	const harness = await workerHarness({
+		kernelExited: exited.promise,
+		snapshotHook: async () => {
+			exited.resolve({ kind: 'panic', code: 253, reason: 'guest panic' })
+			throw new Error('snapshot failed after panic')
+		},
+	})
+	await harness.start()
+	await assert.rejects(harness.call('snapshot', { commitTimeoutMs: 100, terminals: [] }, { generation: 1 }), /snapshot failed after panic/)
+	assert.equal(harness.messages.some((message) => message.type === 'exit' && message.payload.reason === 'guest panic'), true)
+	assert.equal(harness.messages.some((message) => message.type === 'error' && message.payload.recoverable === true), false)
+})
+
+test('abort during restore createKernel preserves the snapshot and closes resources', async () => {
+	const gate = deferred()
+	let failCreate = false
+	const harness = await workerHarness({
+		kernelFactory: async (options, kernel) => {
+			if (failCreate && options.restore) { await gate.promise }
+			return kernel
+		},
+	})
+	await harness.start()
+	await harness.call('snapshot', { commitTimeoutMs: 100, terminals: [] }, { generation: 1 })
+	const before = await harness.call('snapshotInfo', {}, { generation: 1 })
+	failCreate = true
+	const restoring = harness.call('restore', { ...harness.bootPayload(), terminals: [] }, { generation: 2, requestId: 'restore-abort' })
+	await waitFor(() => harness.calls.create.length === 2)
+	const cancelling = harness.call('cancel', { reason: 'restore abort' }, { generation: 2, requestId: 'restore-abort' }).catch(() => {})
+	await cancelling
+	gate.resolve()
+	await assert.rejects(restoring, (error) => error.name === 'AbortError')
+	const after = await harness.call('snapshotInfo', {}, { generation: 2 })
+	assert.equal(after.usage, before.usage)
+	assert.equal(harness.runtime.kernel, null)
+	assert.equal(harness.runtime.disk, null)
+})
+
+test('transient restore failure preserves the snapshot and closes the disk', async () => {
+	let failRestore = false
+	const harness = await workerHarness({
+		kernelFactory: (options, kernel) => {
+			if (failRestore && options.restore) { throw new Error('transient createKernel failure') }
+			return kernel
+		},
+	})
+	await harness.start()
+	await harness.call('snapshot', { commitTimeoutMs: 100, terminals: [] }, { generation: 1 })
+	const before = await harness.call('snapshotInfo', {}, { generation: 1 })
+	assert.ok(before.usage > 0)
+	failRestore = true
+	await assert.rejects(harness.call('restore', { ...harness.bootPayload(), terminals: [] }, { generation: 2 }), /transient/)
+	const after = await harness.call('snapshotInfo', {}, { generation: 2 })
+	assert.equal(after.usage, before.usage)
+	assert.equal(harness.runtime.disk, null)
+	assert.equal(harness.runtime.kernel, null)
+})
+
+test('cancel during boot result cleans up kernel and disk without a success response', async () => {
+	const gate = deferred()
+	let infoCalls = 0
+	const harness = await workerHarness({
+		diskInfo: () => {
+			infoCalls++
+			return infoCalls === 1
+				? { backend: 'opfs', exists: false, complete: false }
+				: gate.promise
+		},
+	})
+	await harness.call('hello', ownerPayload(harness.owner), { generation: 0 })
+	const booting = harness.call('boot', harness.bootPayload(), { generation: 1 })
+	await waitFor(() => infoCalls >= 2)
+	await harness.call('cancel', { reason: 'boot timeout' }, { generation: 1, requestId: 'request-2' }).catch(() => {})
+	gate.resolve({ backend: 'opfs', exists: true, complete: true, bytes: 100 })
+	await assert.rejects(booting, (error) => error.name === 'AbortError')
+	assert.equal(harness.runtime.kernel, null)
+	assert.equal(harness.runtime.disk, null)
+	assert.equal(harness.messages.some((message) => message.type === 'result' && message.requestId === 'request-2'), false)
 })
 
 test('restore rejects corrupt snapshot lengths before decode or guest-memory allocation', async () => {
@@ -1253,11 +1359,14 @@ test('newer stop gets a prompt generation-matched error while ptyOpen is held', 
 
 test('restart invalidates late exec results and settings changes require explicit restart', async () => {
 	const gate = deferred()
-	const worker = fakeWorker({ execHandler: () => gate.promise })
+	const worker = fakeWorker({
+		execHandler: () => gate.promise,
+		onCancel: () => gate.resolve({ ok: true, stdout: 'cancelled', generation: 1 }),
+	})
 	const { service } = await serviceHarness({ worker })
 	await service.ensureBooted()
 	const execution = service.execute('vm_exec', { command: 'old' }, { profile: profile(), chatId: 'old-chat' })
-	const rejection = assert.rejects(execution, { name: 'AbortError' })
+	const rejection = assert.rejects(execution, { name: 'VmStaleError' })
 	await waitFor(() => worker.sent.some((message) => message.type === 'exec'))
 	await service.restart()
 	await rejection
@@ -1273,6 +1382,74 @@ test('restart invalidates late exec results and settings changes require explici
 	await service.restart()
 	assert.equal(service.getState().restart_required, false)
 	assert.equal(service.getState().actual_memory_mib, 1024)
+})
+
+test('ensureBooted reuses a restart that completed while it waited', async () => {
+	const gate = deferred()
+	const bootHandler = async (message) => {
+		if (message.generation >= 2) { await gate.promise }
+		return {
+			restored: false,
+			terminals: [],
+			actualMemoryMiB: message.payload.settings.memoryMiB,
+			diskUsage: 100,
+			snapshotUsage: 0,
+		}
+	}
+	const { service, workers } = await serviceHarness({
+		workerFactory: () => fakeWorker({ bootHandler }),
+	})
+	await service.ensureBooted()
+	const restarting = service.restart()
+	await waitFor(() => workers.length === 2 && workers[1].sent.some((message) => message.type === 'boot'))
+	const waiting = service.ensureBooted()
+	gate.resolve()
+	await Promise.all([restarting, waiting])
+	assert.equal(service.getState().status, 'ready')
+	assert.equal(service.getState().restart_required, false)
+	assert.equal(workers.flatMap((worker) => worker.sent).filter((message) => message.type === 'boot').length, 2)
+})
+
+test('ensureBooted reacquires the tab lock after a reset completed while it waited', async () => {
+	const gate = deferred()
+	const { service, workers, locks } = await serviceHarness({
+		workerFactory: () => fakeWorker({
+			resetHandler: () => gate.promise,
+		}),
+	})
+	await service.ensureBooted()
+	const resetting = service.resetDataDisk()
+	await waitFor(() => workers[0].sent.some((message) => message.type === 'reset'))
+	const booting = service.ensureBooted()
+	gate.resolve({ reset: true })
+	await resetting
+	await booting
+	assert.equal(locks.calls.length, 2)
+	assert.equal(service.getState().ownership, 'owner')
+	assert.equal(service.getState().status, 'ready')
+})
+
+test('parallel resets reacquire the tab lock after the previous reset released it', async () => {
+	const { service, workers, locks } = await serviceHarness()
+	await service.ensureBooted()
+	await Promise.all([service.resetDataDisk(), service.resetDataDisk()])
+	assert.equal(locks.calls.length, 2)
+	assert.equal(workers.length, 2)
+	assert.equal(service.getState().ownership, 'released')
+})
+
+test('denied reset does not invalidate unrelated work before authorization', async () => {
+	const gate = deferred()
+	const worker = fakeWorker({ execHandler: () => gate.promise })
+	const { service } = await serviceHarness({ worker })
+	await service.ensureBooted()
+	const executing = service.execute('vm_exec', { command: 'long' }, { profile: profile() })
+	await waitFor(() => worker.sent.some((message) => message.type === 'exec'))
+	await service.configure({ profile: null })
+	await assert.rejects(service.resetDataDisk(), /no linux_vm permission/)
+	assert.equal(service.getState().status, 'running')
+	gate.resolve({ ok: true, timed_out: false, needsRestart: false })
+	await executing
 })
 
 test('unexpected kernel exit invalidates worker, generation, queue and terminals without retrying', async () => {
@@ -1293,7 +1470,7 @@ test('unexpected kernel exit invalidates worker, generation, queue and terminals
 	const firstRejection = assert.rejects(first, /kernel crashed/)
 	await waitFor(() => worker.sent.some((message) => message.type === 'exec'))
 	const second = service.execute('vm_exec', { command: 'two' }, { profile: profile() })
-	const secondRejection = assert.rejects(second, { name: 'AbortError' })
+	const secondRejection = assert.rejects(second, { name: 'VmStaleError' })
 	await waitFor(() => service.queueLength === 1)
 	worker.onmessage({ data: {
 		type: 'exit',
@@ -1501,6 +1678,63 @@ test('terminal chunks and new subscriptions stop after profile permission is rev
 	assert.equal(events.at(-1).text, 'allowed again')
 })
 
+test('null active profile denies terminal subscription and output', async () => {
+	const { service, workers } = await serviceHarness()
+	await service.ensureBooted()
+	const terminal = await service.openTerminal()
+	await service.configure({ profile: null })
+	assert.throws(() => service.subscribeTerminal(terminal.clientSessionId, () => {}, null), /permission denied/)
+	const events = []
+	service.subscribeTerminal(terminal.clientSessionId, (event) => events.push(event), profile())
+	await service.configure({ profile: null })
+	workers[0].onmessage({ data: {
+		type: 'chunk',
+		requestId: 'pty-output',
+		generation: service.generation,
+		sessionId: terminal.clientSessionId,
+		payload: { stream: 'pty', seq: 1, text: 'must not leak' },
+		ownerHash: service.getOwnerContext().ownerHash,
+	} })
+	assert.equal(events.length, 0)
+})
+
+test('large terminal chunks drain completely in bounded pieces', async () => {
+	const { service, workers } = await serviceHarness()
+	await service.ensureBooted()
+	const terminal = await service.openTerminal()
+	const received = []
+	service.subscribeTerminal(terminal.clientSessionId, (event) => received.push(event.text))
+	workers[0].onmessage({ data: {
+		type: 'chunk',
+		requestId: 'pty-output',
+		generation: service.generation,
+		sessionId: terminal.clientSessionId,
+		payload: { stream: 'pty', seq: 1, text: 'x'.repeat(100_000) },
+		ownerHash: service.getOwnerContext().ownerHash,
+	} })
+	await waitFor(() => received.join('').length === 100_000)
+	assert.equal(received.join(''), 'x'.repeat(100_000))
+	assert.ok(received.every((text) => text.length <= 64 * 1024))
+})
+
+test('open approval pauses idle suspend until it is resolved', async () => {
+	const timers = manualTimers()
+	const { service } = await serviceHarness({
+		settings: { vm_idle_minutes: 1 },
+		setTimeout: timers.setTimeout,
+		clearTimeout: timers.clearTimeout,
+	})
+	await service.ensureBooted()
+	assert.ok([...timers.tasks.values()].some((task) => task.ms === 60_000))
+	const before = [...timers.tasks.keys()]
+	service.setApprovalPending(false)
+	assert.deepEqual([...timers.tasks.keys()], before)
+	service.setApprovalPending(true)
+	assert.equal(timers.tasks.size, 0)
+	service.setApprovalPending(false)
+	assert.ok([...timers.tasks.values()].some((task) => task.ms === 60_000))
+})
+
 test('idle snapshot is armed after boot and keeps tab ownership', async () => {
 	const timers = manualTimers()
 	const { service, workers, locks } = await serviceHarness({
@@ -1640,7 +1874,7 @@ test('fileImport uses root helper with binary stdin, exact metadata and a single
 	assert.equal(harness.calls.spawn.length, 1)
 	const spawn = harness.calls.spawn[0]
 	assert.equal(spawn.file, VM_FILE_HELPER)
-	assert.deepEqual(spawn.args, ['import', 'folder/raw.bin', '0'])
+	assert.deepEqual(spawn.args, ['import', 'folder/raw.bin', '0', '4'])
 	assert.equal(spawn.options.user, 'root')
 	assert.equal(spawn.options.cwd, '/workspace')
 	assert.equal(spawn.options.pty, false)
@@ -1656,7 +1890,27 @@ test('fileImport uses root helper with binary stdin, exact metadata and a single
 	assert.equal(harness.calls.spawn.length, 1)
 	const overwrite = importPayload({ requestId: 'transfer-import-2', overwrite: true })
 	await harness.call('fileImport', overwrite, { generation: 1 })
-	assert.deepEqual(harness.calls.spawn[1].args, ['import', 'folder/raw.bin', '1'])
+	assert.deepEqual(harness.calls.spawn[1].args, ['import', 'folder/raw.bin', '1', '4'])
+})
+
+test('fileImport rejects a short write when the helper reports an expected-size mismatch', async () => {
+	const fake = binaryProcess({
+		inputLimit: 2,
+		stderr: [encoder.encode('input ended before expected size\n')],
+		ended: Promise.resolve({ type: 'exit', code: 5 }),
+	})
+	const harness = await workerHarness({ spawnFactory: () => fake.process })
+	await harness.start()
+	await assert.rejects(
+		harness.call('fileImport', importPayload(), { generation: 1, requestId: 'rpc-import-short-write' }),
+		(error) => error.payload.message.includes('vm file helper failed (5)')
+			&& error.payload.message.includes('input ended before expected size'),
+	)
+	assert.deepEqual(harness.calls.spawn[0].args, ['import', 'folder/raw.bin', '0', '4'])
+	assert.equal(fake.input[0].byteLength, 2)
+	assert.equal(fake.closed, true)
+	assert.equal(harness.messages.some((message) => message.type === 'result'
+		&& message.requestId === 'rpc-import-short-write'), false)
 })
 
 test('fileImport rejects bad size, hash, paths, bytes and extra context before spawn', async () => {

@@ -67,7 +67,7 @@ function pendingFetch(started) {
 
 function statXml({ directory = false, length = '123', etag = '&quot;abc&amp;123&quot;', mime = 'application/octet-stream' } = {}) {
 	return `<?xml version="1.0"?>
-		<d:multistatus xmlns:d="DAV:">
+		<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
 			<d:response>
 				<d:href>/remote.php/dav/files/alice/Documents/a.bin</d:href>
 				<d:propstat><d:prop><d:getetag>"wrong"</d:getetag></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>
@@ -75,6 +75,7 @@ function statXml({ directory = false, length = '123', etag = '&quot;abc&amp;123&
 					<d:resourcetype>${directory ? '<d:collection/>' : ''}</d:resourcetype>
 					${directory ? '' : `<d:getcontentlength>${length}</d:getcontentlength>`}
 					<d:getetag>${etag}</d:getetag><d:getcontenttype>${mime}</d:getcontenttype>
+					<oc:permissions>RDNW</oc:permissions>
 				</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
 			</d:response>
 		</d:multistatus>`
@@ -95,12 +96,14 @@ test('statFile uses Depth:0 PROPFIND and parses the successful DAV propstat with
 	assert.match(calls[0].options.body, /getcontentlength/)
 	assert.match(calls[0].options.body, /getetag/)
 	assert.match(calls[0].options.body, /resourcetype/)
+	assert.match(calls[0].options.body, /oc:permissions/)
 	assert.deepEqual(result, {
 		path: 'Documents/a b#ü.bin',
 		is_dir: false,
 		size: 123,
 		etag: '"abc&123"',
 		mime: 'application/octet-stream',
+		permissions: 'RDNW',
 	})
 })
 
@@ -120,6 +123,7 @@ test('statFile recognizes collections, missing files, bad XML and unsafe paths',
 		size: null,
 		etag: '"abc&123"',
 		mime: 'application/octet-stream',
+		permissions: 'RDNW',
 	})
 	assert.deepEqual(await nc.statFile('missing.bin'), { missing: true, path: 'missing.bin' })
 	assert.match((await nc.statFile('bad.bin')).error, /invalid webdav response/)

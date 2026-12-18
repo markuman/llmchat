@@ -336,7 +336,7 @@ test('approval permits one fresh idle/stopped boot but rejects late, restore and
 		profile: profile(),
 		approvedGeneration: 0,
 		allowInitialBoot: true,
-	}), { name: 'AbortError' })
+	}), { name: 'VmStaleError' })
 	assert.equal(allowed.workers[0].sent.filter((message) => message.type === 'boot').length, 1)
 	await allowed.service.stop()
 	const stoppedGeneration = allowed.service.generation
@@ -352,7 +352,7 @@ test('approval permits one fresh idle/stopped boot but rejects late, restore and
 		profile: profile(),
 		approvedGeneration: 0,
 		allowInitialBoot: false,
-	}), { name: 'AbortError' })
+	}), { name: 'VmStaleError' })
 	assert.equal(denied.service.generation, 1)
 
 	const restored = await serviceHarness()
@@ -363,7 +363,7 @@ test('approval permits one fresh idle/stopped boot but rejects late, restore and
 		profile: profile(),
 		approvedGeneration: suspendedGeneration,
 		allowInitialBoot: true,
-	}), { name: 'AbortError' })
+	}), { name: 'VmStaleError' })
 	assert.equal(restored.service.generation, suspendedGeneration + 1)
 	assert.equal(restored.workers[0].sent.filter((message) => message.type === 'restore').length, 1)
 })
@@ -379,7 +379,7 @@ test('enqueueFinite also accepts approval fields at job level', async () => {
 	await assert.rejects(service.enqueueFinite(job('vm_exec', ({ rpc }) => rpc('exec', {}), {
 		approvedGeneration: 0,
 		allowInitialBoot: true,
-	})), { name: 'AbortError' })
+	})), { name: 'VmStaleError' })
 })
 
 test('restart invalidates queued jobs bound to the old generation', async () => {
@@ -389,14 +389,15 @@ test('restart invalidates queued jobs bound to the old generation', async () => 
 			if (message.payload.file === 'one') { await gate.promise }
 			return { ok: true, timed_out: false, needsRestart: false }
 		},
+		onCancel: () => gate.resolve({ ok: true, timed_out: false, needsRestart: false }),
 	})
 	await service.ensureBooted()
 	const approvedGeneration = service.generation
 	const first = service.execute('vm_exec', { command: 'one' }, { profile: profile(), approvedGeneration })
-	const firstRejection = assert.rejects(first, { name: 'AbortError' })
+	const firstRejection = assert.rejects(first, { name: 'VmStaleError' })
 	await waitFor(() => workers[0].sent.some((message) => message.type === 'exec'))
 	const second = service.execute('vm_exec', { command: 'two' }, { profile: profile(), approvedGeneration })
-	const secondRejection = assert.rejects(second, { name: 'AbortError' })
+	const secondRejection = assert.rejects(second, { name: 'VmStaleError' })
 	await service.restart()
 	await Promise.all([firstRejection, secondRejection])
 	gate.resolve()
@@ -446,7 +447,7 @@ test('file cleanup deadline terminates, bumps generation and invalidates queued 
 		secondRuns++
 		return { ok: true }
 	}))
-	const secondRejection = assert.rejects(second, { name: 'AbortError' })
+	const secondRejection = assert.rejects(second, { name: 'VmStaleError' })
 	controller.abort(new Error('operation aborted'))
 	await tick()
 	assert.equal(secondRuns, 0)

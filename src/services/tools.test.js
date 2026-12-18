@@ -98,7 +98,7 @@ function vmProfile(id, enabledTools = ['linux_vm', 'nc_vm_bridge']) {
 
 function resetVmHarness() {
 	vmHarness.user = { uid: 'test-user' }
-	vmHarness.configStore = { settings: { vm_enabled: true }, vmManifest: { manifestVersion: 1 } }
+	vmHarness.configStore = { settings: { vm_enabled: true }, vmManifest: { manifestVersion: 1 }, vmReloadRequired: false }
 	vmHarness.chatStore = { activeProfile: vmProfile('profile-a') }
 	vmHarness.calls = { configure: [], ownership: [], execute: [], filePrepare: [], fileExecute: [] }
 	vmHarness.service = {
@@ -239,6 +239,28 @@ test('the exact normalized request is approved, executed once and never replayed
 	assert.equal(executed.length, 1)
 })
 
+test('internal stale lifecycle errors become normal tool errors, not chat aborts', async () => {
+	const adapter = {
+		prepare: async () => ({
+			request: { kind: 'vm_exec', file: 'true', args: [], cwd: '/workspace', input: '', timeoutMs: 30000 },
+			network: 'off',
+			queueLength: 0,
+			waiting: false,
+		}),
+		execute: async () => {
+			const error = new Error('generation changed')
+			error.name = 'VmStaleError'
+			throw error
+		},
+	}
+	const toolCall = call('vm_exec', { command: 'true' })
+	await prepareToolCall(toolCall, { vm: adapter })
+	confirmToolCall(toolCall)
+	const outcome = await executeTool(toolCall, ['linux_vm'], { vm: adapter })
+	assert.match(outcome.content, /generation changed/)
+	assert.match(outcome.summary, /generation changed/)
+})
+
 test('bridge approval binds metadata and abort is not converted to a tool result', async () => {
 	const normalized = {
 		kind: 'vm_import_file',
@@ -278,7 +300,7 @@ test('operation preparation preserves the active service profile and ordinary co
 	assert.equal(await store.prepareForProfile(operationProfile, {
 		signal: controller.signal,
 		operation: true,
-	}), true)
+	}), true, store.last_error)
 	assert.equal(vmHarness.calls.configure.length, 1)
 	assert.equal(Object.hasOwn(vmHarness.calls.configure[0], 'profile'), false)
 	assert.equal(vmHarness.calls.ownership[0].profile.id, 'profile-operation')

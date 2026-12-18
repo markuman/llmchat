@@ -138,11 +138,11 @@ test('exclusive lifecycle aborts work, rejects new jobs and waits for the runner
 		},
 	})
 	const running = queue.add(job('running'))
-	const runningRejection = assert.rejects(running, { name: 'AbortError' })
+	const runningRejection = assert.rejects(running, { name: 'VmStaleError' })
 	await started.promise
 	const lifecycle = queue.exclusive(async () => {
 		events.push('lifecycle')
-		await assert.rejects(queue.add(job('new')), { name: 'AbortError' })
+		await assert.rejects(queue.add(job('new')), { name: 'VmStaleError' })
 	})
 	await runningRejection
 	await lifecycle

@@ -500,6 +500,7 @@ export function createVmWorkerRuntime({
 			identity: disk.identity,
 			uid: disk.uid ?? disk.storeUid ?? null,
 			generation: disk.gen ?? 0,
+			bytes: diskDetails?.bytes ?? null,
 		}
 	}
 
@@ -513,7 +514,7 @@ export function createVmWorkerRuntime({
 			|| manifest.sdk.bytes !== sdkAsset.bytes)) {
 			throw new Error('vm manifest sdk does not match the loaded sdk module')
 		}
-		const before = await diskInfo(false)
+		const before = await diskInfo(true)
 		if (!before || before.backend !== 'opfs' || typeof before.exists !== 'boolean' || typeof before.complete !== 'boolean') {
 			throw new Error('persistent opfs disk precheck failed: invalid dataDiskInfo response')
 		}
@@ -549,7 +550,7 @@ export function createVmWorkerRuntime({
 			throw new Error(`persistent opfs disk check failed${detail}`)
 		}
 		disk = opened
-		diskDetails = diskState()
+		diskDetails = { ...diskState(), bytes: before.bytes ?? null }
 		boot = { manifest, settings: networkSettings(payload.settings), owner: { ...owner } }
 		return diskDetails
 	}
@@ -854,7 +855,7 @@ sync`
 			restored,
 			terminals,
 			actualMemoryMiB: kernel.memoryMiB,
-			diskUsage: info?.bytes ?? null,
+			diskUsage: info?.bytes ?? diskDetails?.bytes ?? null,
 			snapshotUsage: usage,
 			warning,
 		}
@@ -1307,6 +1308,11 @@ sync`
 		// here as well. Acquisition is synchronous; no await can slip between them.
 		if (lifecycle && (activeLifecycle || activePty > 0)) {
 			throw new Error(activeLifecycle ? 'another vm lifecycle operation is active' : 'vm pty operation is active; lifecycle operation is rejected')
+		}
+		if (type === 'exec' && activeLifecycle) {
+			// Finite model jobs may share the guest with the interactive pty, but
+			// never with boot/restore/snapshot/reset/stop or another ptyOpen.
+			throw new Error('vm lifecycle operation is active; exec is rejected')
 		}
 		if (pty && activeLifecycle) {
 			throw new Error('vm lifecycle operation is active; pty access is rejected')

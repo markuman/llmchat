@@ -60,8 +60,14 @@ function harness(options = {}) {
 		async statFile(path, requestOptions) {
 			calls.stat.push({ path, options: requestOptions })
 			events.push('stat')
-			if (options.stat) { return options.stat(path, requestOptions) }
-			return { path, is_dir: false, size: 3, etag: '"nc-old"', mime: 'application/octet-stream' }
+			if (options.stat) {
+				const result = await options.stat(path, requestOptions)
+				if (result?.missing && path === 'Documents' && !options.missingParent) {
+					return { path, is_dir: true, size: null, etag: '"parent"', mime: null, permissions: 'RDNW' }
+				}
+				return result
+			}
+			return { path, is_dir: false, size: 3, etag: '"nc-old"', mime: 'application/octet-stream', permissions: 'RDNW' }
 		},
 		async readFile(path, requestOptions) {
 			calls.read.push({ path, options: requestOptions })
@@ -283,6 +289,21 @@ test('prepare export handles a missing target and enforces overwrite/regular-fil
 	assert.equal(calls.jobs.length, 0)
 	assert.equal(calls.read.length, 0)
 	assert.equal(calls.rpc.length, 0)
+})
+
+test('prepare enforces nextcloud read/write permissions including a new target parent', async () => {
+	const unreadable = harness({ stat: () => ({ is_dir: false, size: 3, etag: '"nc-old"', permissions: 'W' }) })
+	await assert.rejects(unreadable.bridge.prepare('vm_import_file', args()), /not readable/)
+	const unwritable = harness({ stat: () => ({ is_dir: false, size: 3, etag: '"nc-old"', permissions: 'R' }) })
+	await assert.rejects(unwritable.bridge.prepare('vm_export_file', args({ overwrite: true })), /not writable/)
+	const readOnlyParent = harness({
+		stat: (path) => path === 'Documents'
+			? { is_dir: true, size: null, etag: '"parent"', permissions: 'R' }
+			: { missing: true },
+	})
+	await assert.rejects(readOnlyParent.bridge.prepare('vm_export_file', args()), /parent directory is not writable/)
+	const missingParent = harness({ missingParent: true, stat: () => ({ missing: true }) })
+	await assert.rejects(missingParent.bridge.prepare('vm_export_file', args()), /parent directory does not exist/)
 })
 
 test('prepare propagates AbortError and still performs no guest access', async () => {
@@ -569,7 +590,8 @@ test('prepare export forwards the complete context to its guest preflight', asyn
 	assert.equal(calls.workspaceStat[0].context.approvedGeneration, 7)
 	assert.equal(calls.workspaceStat[0].context.allowInitialBoot, false)
 	assert.equal(Object.hasOwn(calls.workspaceStat[0].context, 'context'), false)
-	assert.deepEqual(events, ['stat', 'workspaceStat'])
+	assert.deepEqual(events, ['stat', 'stat', 'workspaceStat'])
+	assert.deepEqual(calls.stat.map((call) => call.path), ['Documents/raw.bin', 'Documents'])
 })
 
 test('prepare export rejects invalid, oversized and mismatched workspace stat metadata', async () => {
