@@ -9,16 +9,32 @@
 import { toRaw } from 'vue'
 
 const DB_NAME = 'nc_llm'
-const DB_VERSION = 2
+const DB_VERSION = 3
 
 let dbPromise = null
 
+/**
+ * Clears the cache only when this open attempt is still the current one.
+ *
+ * @param {Promise<IDBDatabase>} promise open attempt
+ */
+function clearOpenPromise(promise) {
+	if (dbPromise === promise) {
+		dbPromise = null
+	}
+}
+
+/**
+ * Returns the shared connection or the currently pending open attempt.
+ *
+ * @return {Promise<IDBDatabase>} shared database connection
+ */
 function openDb() {
 	if (dbPromise) {
 		return dbPromise
 	}
 
-	dbPromise = new Promise((resolve, reject) => {
+	const promise = new Promise((resolve, reject) => {
 		const request = indexedDB.open(DB_NAME, DB_VERSION)
 
 		request.onupgradeneeded = (event) => {
@@ -34,18 +50,40 @@ function openDb() {
 				messages.createIndex('chat_id', 'chat_id')
 			}
 
+			if (!db.objectStoreNames.contains('attachments')) {
+				const attachments = db.createObjectStore('attachments', { keyPath: 'id' })
+				attachments.createIndex('message_id', 'message_id')
+				attachments.createIndex('chat_id', 'chat_id')
+			}
+
 			// model list cache (spec §7.4)
 			if (event.oldVersion < 2 && !db.objectStoreNames.contains('models')) {
 				db.createObjectStore('models', { keyPath: 'connection_id' })
 			}
 		}
 
-		request.onsuccess = () => resolve(request.result)
-		request.onerror = () => reject(request.error)
-		request.onblocked = () => reject(new Error('indexeddb blocked by another tab'))
+		request.onsuccess = () => {
+			const db = request.result
+			db.onversionchange = () => {
+				db.close()
+				clearOpenPromise(promise)
+			}
+			resolve(db)
+		}
+		request.onerror = () => {
+			clearOpenPromise(promise)
+			reject(request.error)
+		}
+		// A blocked request may still succeed. Let new callers retry without
+		// rejecting this one; stale events must not clear a newer promise.
+		request.onblocked = () => clearOpenPromise(promise)
 	})
 
-	return dbPromise
+	dbPromise = promise
+	// Also covers a synchronous indexedDB.open() failure.
+	promise.catch(() => clearOpenPromise(promise))
+
+	return promise
 }
 
 async function tx(stores, mode, callback) {
@@ -96,6 +134,31 @@ function detach(value) {
 	return JSON.parse(JSON.stringify(toRaw(value)))
 }
 
+/**
+ * Copies attachment containers while leaving Blobs and other structured-clone
+ * values intact. Every level is unwrapped: JSON would destroy the bytes, and
+ * cloning a reactive nested object directly would throw.
+ *
+ * @param {object} value plain or reactive attachment value
+ * @return {object} structured-clone-safe copy
+ */
+function detachAttachment(value) {
+	const raw = toRaw(value)
+
+	if (Array.isArray(raw)) {
+		return raw.map((item) => detachAttachment(item))
+	}
+
+	if (raw !== null && typeof raw === 'object') {
+		const prototype = Object.getPrototypeOf(raw)
+		if (prototype === Object.prototype || prototype === null) {
+			return Object.fromEntries(Object.entries(raw).map(([key, item]) => [key, detachAttachment(item)]))
+		}
+	}
+
+	return raw
+}
+
 export function uid() {
 	if (globalThis.crypto?.randomUUID) {
 		return globalThis.crypto.randomUUID()
@@ -134,23 +197,40 @@ export async function createChat({ profileId, title = '' }) {
 }
 
 export async function deleteChat(id) {
-	const messages = await listMessages(id)
-
-	await tx(['chats', 'messages'], 'readwrite', (t) => {
+	await tx(['chats', 'messages', 'attachments'], 'readwrite', (t) => {
+		const messages = t.objectStore('messages')
+		const attachments = t.objectStore('attachments')
 		t.objectStore('chats').delete(id)
-		const store = t.objectStore('messages')
-		messages.forEach((message) => store.delete(message.id))
+
+		// Chat id catches orphans; message ids also catch records with a stale
+		// or missing chat_id. Both lookups are started before the callback ends.
+		const chatAttachments = attachments.index('chat_id').getAll(id)
+		chatAttachments.onsuccess = () => {
+			chatAttachments.result.forEach((attachment) => attachments.delete(attachment.id))
+		}
+
+		const chatMessages = messages.index('chat_id').getAll(id)
+		chatMessages.onsuccess = () => {
+			chatMessages.result.forEach((message) => {
+				messages.delete(message.id)
+				const messageAttachments = attachments.index('message_id').getAll(message.id)
+				messageAttachments.onsuccess = () => {
+					messageAttachments.result.forEach((attachment) => attachments.delete(attachment.id))
+				}
+			})
+		}
 	})
 }
 
 /**
- * Deletes every chat and every message in one transaction. The model list
- * cache stays: it belongs to the connections, not to the chats.
+ * Deletes every chat, message and attachment in one transaction. The model
+ * list cache stays: it belongs to the connections, not to the chats.
  */
 export async function deleteAllChats() {
-	await tx(['chats', 'messages'], 'readwrite', (t) => {
+	await tx(['chats', 'messages', 'attachments'], 'readwrite', (t) => {
 		t.objectStore('chats').clear()
 		t.objectStore('messages').clear()
+		t.objectStore('attachments').clear()
 	})
 }
 
@@ -160,9 +240,41 @@ export async function listMessages(chatId) {
 	return (messages ?? []).sort((a, b) => a.ts - b.ts)
 }
 
+/**
+ * Lists the attachments belonging to a chat.
+ *
+ * @param {string} chatId chat id
+ * @return {Promise<Array<object>>} attachments in storage order
+ */
+export async function listAttachments(chatId) {
+	const attachments = await tx(['attachments'], 'readonly', (t) => req(t.objectStore('attachments').index('chat_id').getAll(chatId)))
+
+	return attachments ?? []
+}
+
 export async function putMessage(message) {
 	const plain = detach(message)
 	await tx(['messages'], 'readwrite', (t) => t.objectStore('messages').put(plain))
+
+	return plain
+}
+
+/**
+ * Writes a message and its binary attachment records atomically.
+ *
+ * @param {object} message message to store
+ * @param {Array<object>} attachments attachment records
+ * @return {Promise<object>} the stored message
+ */
+export async function putMessageWithAttachments(message, attachments = []) {
+	const plain = detach(message)
+	const plainAttachments = toRaw(attachments).map((attachment) => detachAttachment(attachment))
+
+	await tx(['messages', 'attachments'], 'readwrite', (t) => {
+		t.objectStore('messages').put(plain)
+		const store = t.objectStore('attachments')
+		plainAttachments.forEach((attachment) => store.put(attachment))
+	})
 
 	return plain
 }
@@ -191,11 +303,59 @@ export async function patchMessage(id, patch) {
 	})
 }
 
-export async function deleteMessages(ids) {
-	await tx(['messages'], 'readwrite', (t) => {
-		const store = t.objectStore('messages')
+/**
+ * Deletes attachments by their record ids.
+ *
+ * @param {Array<string>} ids attachment ids
+ */
+export async function deleteAttachments(ids) {
+	await tx(['attachments'], 'readwrite', (t) => {
+		const store = t.objectStore('attachments')
 		ids.forEach((id) => store.delete(id))
 	})
+}
+
+export async function deleteMessages(ids) {
+	await tx(['messages', 'attachments'], 'readwrite', (t) => {
+		const messages = t.objectStore('messages')
+		const attachments = t.objectStore('attachments')
+
+		ids.forEach((id) => {
+			messages.delete(id)
+			const request = attachments.index('message_id').getAll(id)
+			request.onsuccess = () => {
+				request.result.forEach((attachment) => attachments.delete(attachment.id))
+			}
+		})
+	})
+}
+
+/**
+ * Rewrites one message and all deletions belonging to an edit in one transaction.
+ *
+ * @param {object} message replacement message
+ * @param {object} deletions messages and attachments to remove
+ * @param {Array<string>} deletions.deleteMessageIds tail message ids
+ * @param {Array<string>} deletions.deleteAttachmentIds individually removed ids
+ * @return {Promise<object>} the stored message
+ */
+export async function rewriteMessage(message, { deleteMessageIds = [], deleteAttachmentIds = [] } = {}) {
+	const plain = detach(message)
+	await tx(['messages', 'attachments'], 'readwrite', (t) => {
+		const messages = t.objectStore('messages')
+		const attachments = t.objectStore('attachments')
+		messages.put(plain)
+		deleteAttachmentIds.forEach((id) => attachments.delete(id))
+		deleteMessageIds.forEach((id) => {
+			messages.delete(id)
+			const request = attachments.index('message_id').getAll(id)
+			request.onsuccess = () => {
+				request.result.forEach((attachment) => attachments.delete(attachment.id))
+			}
+		})
+	})
+
+	return plain
 }
 
 /**

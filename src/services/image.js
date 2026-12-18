@@ -155,17 +155,28 @@ function passthrough(buffer, mime, why, { width = null, height = null } = {}) {
  * @param {object} [options] options
  * @param {number} [options.maxEdge] target size of the longer edge
  * @param {number} [options.quality] JPEG quality, 0..1
+ * @param {boolean} [options.forceReencode] never return the original bytes;
+ *   direct user JPEG/WebP uploads use this to strip EXIF/GPS metadata
+ * @param {boolean} [options.requireDecode] reject undecodable input instead of
+ *   passing the original bytes through (direct uploads need known dimensions)
  * @return {Promise<object>} `{b64, mime, size, width, height, resized}` or `{error}`
  */
-export async function downscaleImage(buffer, mime, { maxEdge = MAX_EDGE, quality = JPEG_QUALITY } = {}) {
+export async function downscaleImage(buffer, mime, {
+	maxEdge = MAX_EDGE,
+	quality = JPEG_QUALITY,
+	forceReencode = false,
+	requireDecode = false,
+} = {}) {
 	if (PASSTHROUGH_MIMES.includes(mime)) {
 		return passthrough(buffer, mime, 'a vector image')
 	}
 
-	// no decoder, no resize — better the original than nothing, as long as it
-	// is small enough to be accepted
+	// no decoder, no resize — better the original than nothing for tool images,
+	// but never for a direct upload whose metadata must be stripped
 	if (typeof createImageBitmap !== 'function') {
-		return passthrough(buffer, mime, 'this browser cannot decode it for resizing')
+		return forceReencode || requireDecode
+			? { error: 'this browser cannot decode and prepare the image' }
+			: passthrough(buffer, mime, 'this browser cannot decode it for resizing')
 	}
 
 	let bitmap
@@ -174,9 +185,11 @@ export async function downscaleImage(buffer, mime, { maxEdge = MAX_EDGE, quality
 			imageOrientation: 'from-image',
 		})
 	} catch {
-		// a broken or exotic file: the model may still make something of it,
-		// the provider limit is what really matters
-		return passthrough(buffer, mime, 'it could not be decoded')
+		// tool images may still be useful to a provider; direct uploads may not
+		// silently fall back to bytes that still carry EXIF/GPS metadata
+		return forceReencode || requireDecode
+			? { error: 'the image could not be decoded and prepared' }
+			: passthrough(buffer, mime, 'it could not be decoded')
 	}
 
 	try {
@@ -184,7 +197,7 @@ export async function downscaleImage(buffer, mime, { maxEdge = MAX_EDGE, quality
 
 		// already small in both senses: re-encoding would only lose detail —
 		// and, for an animation, the frames after the first
-		if (longEdge <= maxEdge && buffer.byteLength <= PASSTHROUGH_BYTES) {
+		if (!forceReencode && longEdge <= maxEdge && buffer.byteLength <= PASSTHROUGH_BYTES) {
 			return passthrough(buffer, mime, 'already small', {
 				width: bitmap.width,
 				height: bitmap.height,
@@ -210,7 +223,7 @@ export async function downscaleImage(buffer, mime, { maxEdge = MAX_EDGE, quality
 		// under 1568 px whose JPEG comes out larger still cannot be sent, and
 		// returning it here because it is "the smaller of the two" would put
 		// the HTTP 400 back exactly where this module removed it.
-		if (scale === 1 && blob.size >= buffer.byteLength) {
+		if (!forceReencode && scale === 1 && blob.size >= buffer.byteLength) {
 			// Its own error when both are too big, not the one below: nothing
 			// was scaled here, so "even scaled down" would be a lie, and the
 			// JPEG is the larger of the two anyway.

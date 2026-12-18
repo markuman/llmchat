@@ -96,7 +96,9 @@ check-native: node_modules ## verify the native rollup/esbuild binaries match th
 
 # ----------------------------------------------------------------- test ----
 
-test: lint ## eslint + php -l + php-cs-fixer
+test: lint ## eslint + php -l + php-cs-fixer + js/php tests
+	$(RUN_NODE) npm test
+	$(RUN_PHP) php tests/ArchiveServiceTest.php
 
 lint: node_modules vendor
 	@$(MAKE) --no-print-directory check-native

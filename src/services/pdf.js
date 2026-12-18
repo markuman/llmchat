@@ -14,11 +14,12 @@
 // ?url makes Vite emit the worker as an asset and hand back its hashed path.
 // Static, because the query is only honoured on a statically analysable
 // import — as a dynamic one Vite bundles the worker as an ordinary chunk and
-// `default` is a module namespace instead of a URL. This costs nothing at
-// runtime: it is a string, the worker file itself is only requested when
-// pdf.js actually spawns it.
-import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-import { blobToBase64, canvasToJpeg, JPEG_QUALITY, MAX_EDGE } from './image.js'
+// `default` is a module namespace instead of a URL. The static namespace also
+// lets node import the pure extraction helpers without Vite's default interop.
+// The worker file itself is only requested when pdf.js actually spawns it.
+import * as workerModule from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
+
+const workerUrl = workerModule.default
 
 const NO_TEXT_LAYER_VISION = 'this PDF has no text layer — it is probably a scan. '
 	+ 'Use nc_read_pdf_page to look at a page as an image.'
@@ -131,6 +132,42 @@ async function annotationText(page, pageText) {
 }
 
 /**
+ * Collects capped text and per-page metadata without browser dependencies.
+ * Keeping this separate makes the post-cap and empty-page behavior testable in
+ * node; pdfToText only supplies the extracted page text.
+ *
+ * @param {number} maxChars cap across all pages
+ * @return {object} accumulator with add(page, text) and result()
+ */
+export function createPdfTextAccumulator(maxChars) {
+	const pages = []
+	const pageEntries = []
+	let used = 0
+	let truncated = false
+
+	return {
+		add(page, text) {
+			pageEntries.push({ page, chars: text.length })
+
+			// Never stop at the cap: later empty pages still need their metadata
+			// so direct attachments can render them instead of silently dropping them.
+			const room = Math.max(0, maxChars - used)
+			const slice = text.slice(0, room)
+			truncated = truncated || slice.length < text.length
+			if (slice === '') {
+				return
+			}
+
+			used += slice.length
+			pages.push({ page, chars: slice.length, text: slice })
+		},
+		result() {
+			return { pages, pageEntries, total_chars: used, truncated }
+		},
+	}
+}
+
+/**
  * Extracts the text layer, plus whatever the annotations carry.
  *
  * Layout, tables and anything drawn rather than written are lost — that is
@@ -140,16 +177,18 @@ async function annotationText(page, pageText) {
  * @param {object} [options] options
  * @param {number} [options.maxChars] cap across all pages
  * @param {boolean} [options.vision] the profile may show images to the model
- * @return {Promise<object>} `{pages, num_pages, total_chars, truncated}`
+ * `pages` keeps its original meaning: non-empty, retained text within the cap.
+ * `pageEntries` additionally describes every page, including empty pages and
+ * pages whose text did not fit. It contains metadata only, never extra text.
+ *
+ * @return {Promise<object>} `{pages, pageEntries, num_pages, total_chars, truncated}`
  */
 export async function pdfToText(buffer, { maxChars = 24000, vision = false } = {}) {
 	const doc = await open(buffer)
 	// read before destroy(): the getter reaches into internal state that
 	// today survives teardown, but nothing documents that it has to
 	const numPages = doc.numPages
-	const pages = []
-	let used = 0
-	let truncated = false
+	const accumulation = createPdfTextAccumulator(maxChars)
 
 	try {
 		for (let number = 1; number <= numPages; number++) {
@@ -167,32 +206,20 @@ export async function pdfToText(buffer, { maxChars = 24000, vision = false } = {
 			const text = [layer, extra].filter(Boolean).join('\n').trim()
 
 			page.cleanup()
-
-			if (text === '') {
-				continue
-			}
-
-			const room = maxChars - used
-			if (room <= 0) {
-				truncated = true
-				break
-			}
-
-			const slice = text.length > room ? text.slice(0, room) : text
-			truncated = truncated || slice.length < text.length
-			used += slice.length
-			pages.push({ page: number, chars: slice.length, text: slice })
+			accumulation.add(number, text)
 		}
 	} finally {
 		await doc.destroy()
 	}
 
+	const { pages, pageEntries, total_chars: totalChars, truncated } = accumulation.result()
 	if (pages.length === 0) {
 		return {
 			pages: [],
+			pageEntries,
 			num_pages: numPages,
-			total_chars: 0,
-			truncated: false,
+			total_chars: totalChars,
+			truncated,
 			note: vision ? NO_TEXT_LAYER_VISION : NO_TEXT_LAYER_BLIND,
 		}
 	}
@@ -201,12 +228,13 @@ export async function pdfToText(buffer, { maxChars = 24000, vision = false } = {
 	// one cover page of prose in front of thirty blank ones is not sparse, it
 	// is a mostly empty PDF. Skipped when truncated, where a low average only
 	// says the cap was reached.
-	const sparse = !truncated && used / pages.length < SPARSE_CHARS_PER_PAGE
+	const sparse = !truncated && totalChars / pages.length < SPARSE_CHARS_PER_PAGE
 
 	return {
 		pages,
+		pageEntries,
 		num_pages: numPages,
-		total_chars: used,
+		total_chars: totalChars,
 		truncated,
 		...(sparse ? { note: vision ? SPARSE_TEXT_VISION : SPARSE_TEXT_BLIND } : {}),
 	}
@@ -234,7 +262,9 @@ export async function pdfToText(buffer, { maxChars = 24000, vision = false } = {
  * @param {number} [options.quality] JPEG quality, 0..1
  * @return {Promise<object>} `{page, b64, mime, width, height}` or `{error}`
  */
-export async function pdfPageToImage(buffer, pageNumber, { maxEdge = MAX_EDGE, quality = JPEG_QUALITY } = {}) {
+export async function pdfPageToImage(buffer, pageNumber, options = {}) {
+	const { blobToBase64, canvasToJpeg, JPEG_QUALITY, MAX_EDGE } = await import('./image.js')
+	const { maxEdge = MAX_EDGE, quality = JPEG_QUALITY } = options
 	const doc = await open(buffer)
 
 	try {

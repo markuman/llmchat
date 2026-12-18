@@ -128,7 +128,10 @@ export default {
 			this.$nextTick(this.scrollToBottom)
 		},
 
-		/** a search hit was opened: go there instead of to the bottom */
+		/**
+		 * a search hit was opened: go there instead of to the bottom
+		 *
+		 */
 		'chat.highlightId': function(id) {
 			clearTimeout(this.highlightTimer)
 			if (!id) {
@@ -179,16 +182,25 @@ export default {
 			}
 		},
 
-		onSend(text) {
+		onSend(text, files, onStored) {
 			this.stickToBottom = true
-			this.chat.send(text)
+			this.chat.send(text, files).then(onStored).catch((error) => {
+				this.chat.error = error.message
+				onStored?.(false)
+			})
 		},
 
-		onEdit({ id, content }) {
-			this.chat.editAndRetry(id, content)
+		onEdit({ id, content, attachmentIds }, onStored) {
+			this.chat.editAndRetry(id, content, attachmentIds).then(onStored).catch((error) => {
+				this.chat.error = error.message
+				onStored?.(false)
+			})
 		},
 
-		/** Esc aborts generation (spec §5). */
+		/**
+		 * Esc aborts generation (spec §5).
+		 *
+		 */
 		onKeydown(event) {
 			if (event.key === 'Escape' && this.chat.generating) {
 				event.preventDefault()
@@ -199,6 +211,7 @@ export default {
 		/**
 		 * Copy buttons live inside v-html output, so they cannot have Vue
 		 * listeners — one delegated handler instead.
+		 *
 		 */
 		async onCopyClick(event) {
 			const button = event.target.closest?.('.llm-code__copy')

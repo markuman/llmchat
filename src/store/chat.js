@@ -8,6 +8,9 @@ import { t } from '@nextcloud/l10n'
 import { defineStore } from 'pinia'
 import { markRaw } from 'vue'
 import { api } from '../services/api.js'
+import { archiveMarkdown, archiveSlug } from '../services/archive.js'
+import { toApiHistory } from '../services/attachmentContent.js'
+import { MAX_ATTACHMENTS } from '../services/attachments.js'
 import * as db from '../services/db.js'
 import {
 	estimateTokens,
@@ -25,6 +28,8 @@ import {
 } from '../services/tools.js'
 import { useConfigStore } from './config.js'
 import { useMemoryStore } from './memory.js'
+
+export { archiveMarkdown }
 
 const DAY = 24 * 60 * 60 * 1000
 
@@ -107,75 +112,23 @@ const MCP_UNUSABLE_STATES = {
 	needs_client_id: 'needs a client id',
 }
 
-/**
- * A message as a Markdown blockquote, `depth` levels deep. Every line gets
- * its markers, empty ones included — otherwise the quote would end at the
- * first paragraph break and the rest would fall out of it. Headings, lists
- * and code fences keep working inside a quote, so the text stays rendered
- * Markdown.
- *
- * @param {string} text message content
- * @param {number} depth 1 for `>`, 2 for `> >` — the archive uses 2
- * @return {string} quoted text
- */
-function blockquote(text, depth) {
-	const marker = Array(depth).fill('>').join(' ')
-
-	return text
-		.split('\n')
-		.map((line) => (line.trim() === '' ? marker : `${marker} ${line}`))
-		.join('\n')
-}
-
-/**
- * The chat as it goes into the archive file.
- *
- * What the user wrote stands as plain text; the model's answers are quoted
- * twice (`> >`). In Nextcloud Text that is a double bar down the side of
- * every answer — a single one reads as a faint citation and gets lost next
- * to the answer's own headings and lists, two are unmistakable. That tells
- * the turns apart at a glance without a `## user` / `## assistant` heading
- * above every one of them. Every change of speaker, in either direction,
- * additionally gets a `---`.
- *
- * The blank lines around each `---` are load-bearing: directly under a line
- * of text it would turn that line into a setext heading instead of a rule,
- * and without the one after it a quote could swallow what follows.
- *
- * @param {Array} messages chat messages
- * @return {string} markdown, empty when there is nothing to archive
- */
-export function archiveMarkdown(messages) {
-	let markdown = ''
-	let previousRole = null
-
-	for (const message of messages) {
-		// leading blank lines and trailing whitespace go, leading spaces of
-		// the first line stay — they may be the indentation of a code block
-		const content = (message.content ?? '').replace(/^(\s*\n)+/, '').trimEnd()
-		if (message.pending || content === '' || !['user', 'assistant'].includes(message.role)) {
-			continue
-		}
-
-		// two turns of the same speaker in a row — a question sent again
-		// after a failed answer — are one side of the conversation, not two
-		if (previousRole !== null) {
-			markdown += previousRole === message.role ? '\n\n' : '\n\n---\n\n'
-		}
-		markdown += message.role === 'assistant' ? blockquote(content, 2) : content
-		previousRole = message.role
-	}
-
-	return markdown
-}
-
 export const useChatStore = defineStore('chat', {
 	state: () => ({
 		chats: [],
 		messages: [],
+		attachments: [],
 		activeId: null,
 		loading: true,
 		generating: false,
+		/** Set synchronously before the first await of send/edit/regenerate. */
+		operationId: null,
+		operationSerial: 0,
+		operationChatId: null,
+		/** True while a chat transition owns the visible history arrays. */
+		opening: false,
+		deletedChatIds: [],
+		/** Guards against two openChat() reads resolving out of order. */
+		openSerial: 0,
 		error: null,
 		storageWarning: null,
 		/** markRaw'ed on assignment: fetch rejects a reactive proxy of AbortSignal */
@@ -240,9 +193,18 @@ export const useChatStore = defineStore('chat', {
 			return profile ? config.connectionById(profile.connection_id) : null
 		},
 
-		contextTokens: (state) => estimateTokens(state.messages.filter(isConversation)),
+		contextTokens() {
+			return estimateTokens(
+				this.messages.filter(isConversation),
+				this.attachments,
+				this.activeProfile?.vision === true,
+			)
+		},
 
-		/** Grouped for the sidebar: today / this week / older (spec §5). */
+		/**
+		 * Grouped for the sidebar: today / this week / older (spec §5).
+		 *
+		 */
 		groupedChats: (state) => {
 			const now = Date.now()
 			const startOfToday = new Date().setHours(0, 0, 0, 0)
@@ -276,6 +238,7 @@ export const useChatStore = defineStore('chat', {
 		 * Hits grouped per chat, newest chat first. A chat whose *title*
 		 * matches shows up even when none of its messages do — that is how
 		 * people look for a conversation they already named.
+		 *
 		 */
 		searchResults(state) {
 			const terms = this.searchTerms
@@ -315,6 +278,151 @@ export const useChatStore = defineStore('chat', {
 	},
 
 	actions: {
+		/**
+		 * Captures everything an answer may use before its first await. The
+		 * history arrays stay referenced by the operation even after openChat()
+		 * replaces the visible arrays, so a late result cannot enter another chat.
+		 *
+		 * @return {object|null} fixed operation context, or null while busy/transitioning
+		 */
+		beginOperation() {
+			if (this.opening || this.operationId !== null || this.generating) {
+				return null
+			}
+			const config = useConfigStore()
+			const chat = this.activeChat
+			const profile = (chat && config.profileById(chat.profile_id)) ?? config.defaultProfile
+			const controller = markRaw(new AbortController())
+			const id = ++this.operationSerial
+
+			this.operationId = id
+			this.operationChatId = chat?.id ?? null
+			this.generating = true
+			this.controller = controller
+
+			return {
+				id,
+				chatId: chat?.id ?? null,
+				profile,
+				connection: profile ? config.connectionById(profile.connection_id) : null,
+				messages: this.messages,
+				attachments: this.attachments,
+				controller,
+				signal: controller.signal,
+			}
+		},
+
+		/** @param {object} context operation context */
+		isOperationCurrent(context) {
+			return this.operationId === context.id && !context.signal.aborted
+				&& !this.deletedChatIds.includes(context.chatId)
+		},
+
+		/**
+		 * Manual stop may still persist a partial answer, but an invalidated or
+		 * deleted chat may not receive late writes.
+		 *
+		 * @param {object} context operation context
+		 */
+		canWriteOperation(context) {
+			return this.operationId === context.id && !this.deletedChatIds.includes(context.chatId)
+		},
+
+		/** @param {object} context operation context */
+		finishOperation(context) {
+			if (this.operationId !== context.id) {
+				return
+			}
+			this.operationId = null
+			this.operationChatId = null
+			this.generating = false
+			this.controller = null
+			this.pendingApproval = null
+			this.pendingQuestions = null
+		},
+
+		/**
+		 * Creates the chat for an operation that started without an active chat.
+		 *
+		 * @param {object} context operation context
+		 * @return {Promise<object>} captured chat
+		 */
+		async ensureOperationChat(context) {
+			if (context.chatId) {
+				return this.chats.find((chat) => chat.id === context.chatId && !this.deletedChatIds.includes(chat.id))
+			}
+
+			const chat = await db.createChat({ profileId: context.profile?.id ?? null })
+			if (!this.isOperationCurrent(context) || this.opening) {
+				// The user changed chats or wiped history while the create was in
+				// flight. Do not leave a ghost chat or attach later messages to it.
+				await db.deleteChat(chat.id).catch(() => {})
+				return null
+			}
+			context.chatId = chat.id
+			this.operationChatId = chat.id
+			this.chats = [chat, ...this.chats.filter((entry) => entry.id !== chat.id)]
+			if (this.activeId === null) {
+				this.activeId = chat.id
+				this.messages = context.messages
+				this.attachments = context.attachments
+			}
+			return chat
+		},
+
+		/**
+		 * Writes a chat only while its id is not tombstoned. A delete may start
+		 * while IndexedDB is writing; in that case remove a possibly resurrected
+		 * record again and never update the visible chat list.
+		 *
+		 * @param {object} chat complete chat record
+		 * @param {object} options write options
+		 * @param {boolean} options.moveToFront move the updated chat to the top
+		 * @return {Promise<object|null>} stored chat, or null when deleted/missing
+		 */
+		async writeChat(chat, { moveToFront = false } = {}) {
+			const chatId = chat.id
+			if (this.deletedChatIds.includes(chatId)) {
+				return null
+			}
+
+			const stored = await db.putChat(chat)
+			if (this.deletedChatIds.includes(chatId)) {
+				// The write transaction may have been queued behind the delete.
+				// Do not let that late write resurrect the chat after a reload.
+				await db.deleteChat(chatId)
+				return null
+			}
+
+			const index = this.chats.findIndex((entry) => entry.id === chatId)
+			if (index === -1) {
+				return null
+			}
+			this.chats.splice(index, 1)
+			if (moveToFront) {
+				this.chats = [stored, ...this.chats]
+			} else {
+				this.chats.splice(index, 0, stored)
+			}
+			return stored
+		},
+
+		/**
+		 * @param {string} chatId captured chat id
+		 * @param {object} patch fields to update
+		 */
+		async touchChatById(chatId, patch = {}) {
+			const chat = this.chats.find((entry) => entry.id === chatId)
+			if (!chat || this.deletedChatIds.includes(chatId)) {
+				return null
+			}
+
+			return this.writeChat(
+				{ ...chat, ...patch, updated_at: Date.now() },
+				{ moveToFront: true },
+			)
+		},
+
 		/**
 		 * @param {object} [options] startup options
 		 * @param {string} [options.prompt] text to open a fresh chat with
@@ -377,15 +485,37 @@ export const useChatStore = defineStore('chat', {
 		 *   not first jump to the bottom and then to the message
 		 */
 		async openChat(id, { highlight = null } = {}) {
-			this.abort()
+			const serial = ++this.openSerial
+			this.opening = true
+			this.abort({ invalidate: true })
 			this.highlightId = null
 			this.activeId = id
-			this.messages = await db.listMessages(id)
+			// Detach synchronously: no new operation may capture the old arrays
+			// together with the new chat id while the read is in flight.
+			this.messages = []
+			this.attachments = []
 
-			// set last, and only now: the view scrolls to the highlighted
-			// message on nextTick, which is only useful once the messages it
-			// has to scroll through are actually in the DOM
-			this.highlightId = highlight
+			try {
+				const [messages, attachments] = await Promise.all([
+					db.listMessages(id),
+					db.listAttachments(id),
+				])
+				if (serial !== this.openSerial || this.activeId !== id) {
+					return
+				}
+				this.messages = messages
+				this.attachments = attachments
+				this.highlightId = highlight
+			} catch (error) {
+				if (serial === this.openSerial && this.activeId === id) {
+					this.activeId = null
+					this.error = error.message
+				}
+			} finally {
+				if (serial === this.openSerial) {
+					this.opening = false
+				}
+			}
 		},
 
 		/**
@@ -458,14 +588,28 @@ export const useChatStore = defineStore('chat', {
 
 		async newChat() {
 			const config = useConfigStore()
+			const serial = ++this.openSerial
+			this.opening = true
+			this.abort({ invalidate: true })
 			this.clearSearch()
-			const chat = await db.createChat({ profileId: config.defaultProfile?.id ?? null })
-
-			this.chats = [chat, ...this.chats]
-			this.activeId = chat.id
+			this.activeId = null
 			this.messages = []
+			this.attachments = []
 
-			return chat
+			try {
+				const chat = await db.createChat({ profileId: config.defaultProfile?.id ?? null })
+				if (serial !== this.openSerial) {
+					await db.deleteChat(chat.id).catch(() => {})
+					return null
+				}
+				this.chats = [chat, ...this.chats]
+				this.activeId = chat.id
+				return chat
+			} finally {
+				if (serial === this.openSerial) {
+					this.opening = false
+				}
+			}
 		},
 
 		async ensureChat() {
@@ -473,21 +617,7 @@ export const useChatStore = defineStore('chat', {
 		},
 
 		async touchChat(patch = {}) {
-			const chat = this.activeChat
-			if (!chat) {
-				return null
-			}
-
-			const updated = { ...chat, ...patch, updated_at: Date.now() }
-			await db.putChat(updated)
-
-			const index = this.chats.findIndex((c) => c.id === chat.id)
-			if (index !== -1) {
-				this.chats.splice(index, 1)
-			}
-			this.chats = [updated, ...this.chats]
-
-			return updated
+			return this.activeId ? this.touchChatById(this.activeId, patch) : null
 		},
 
 		async renameChat(title) {
@@ -499,15 +629,34 @@ export const useChatStore = defineStore('chat', {
 		},
 
 		async deleteChat(id) {
-			await db.deleteChat(id)
-			this.chats = this.chats.filter((c) => c.id !== id)
-			this.search.hits = this.search.hits.filter((hit) => hit.chat_id !== id)
-
+			// Deleting an unrelated chat must not invalidate the active load or
+			// abort its operation. Only the affected chat owns a transition.
+			const affectsCurrent = this.activeId === id || this.operationChatId === id
+			const serial = affectsCurrent ? ++this.openSerial : this.openSerial
+			if (affectsCurrent) {
+				this.opening = true
+				this.abort({ invalidate: true })
+			}
+			if (!this.deletedChatIds.includes(id)) {
+				this.deletedChatIds.push(id)
+			}
 			if (this.activeId === id) {
 				this.activeId = null
 				this.messages = []
-				if (this.chats.length > 0) {
+				this.attachments = []
+			}
+
+			try {
+				await db.deleteChat(id)
+				this.chats = this.chats.filter((chat) => chat.id !== id)
+				this.attachments = this.attachments.filter((attachment) => attachment.chat_id !== id)
+				this.search.hits = this.search.hits.filter((hit) => hit.chat_id !== id)
+				if (affectsCurrent && serial === this.openSerial && this.activeId === null && this.chats.length > 0) {
 					await this.openChat(this.chats[0].id)
+				}
+			} finally {
+				if (affectsCurrent && serial === this.openSerial) {
+					this.opening = false
 				}
 			}
 		},
@@ -521,6 +670,9 @@ export const useChatStore = defineStore('chat', {
 		 */
 		async deleteAllChats() {
 			const count = this.chats.length
+			const serial = ++this.openSerial
+			this.opening = true
+			this.deletedChatIds.push(...this.chats.map((chat) => chat.id))
 
 			// the in-memory state goes before the abort, not after: the
 			// aborted answer's catch keeps a partial answer via putMessage,
@@ -532,56 +684,119 @@ export const useChatStore = defineStore('chat', {
 			this.chats = []
 			this.activeId = null
 			this.messages = []
+			this.attachments = []
 			this.highlightId = null
-			this.abort()
+			this.abort({ invalidate: true })
 
-			await db.deleteAllChats()
-			await this.checkStorage()
-
-			return count
+			try {
+				await db.deleteAllChats()
+				await this.checkStorage()
+				return count
+			} finally {
+				if (serial === this.openSerial) {
+					this.opening = false
+				}
+			}
 		},
 
-		abort() {
+		abort({ invalidate = false } = {}) {
+			// A manual stop keeps the operation id until its finally. Chat
+			// transitions invalidate immediately and detach their arrays themselves.
+			if (invalidate) {
+				this.operationId = null
+				this.operationChatId = null
+			}
 			// release anything waiting on the user first, otherwise the loop
 			// stays parked on a promise that nobody will ever resolve
 			this.resolveApproval(false)
 			this.resolveQuestions(null)
 			this.controller?.abort()
-			this.controller = null
-			this.generating = false
+			if (invalidate) {
+				this.controller = null
+				this.generating = false
+			}
 		},
 
 		/**
-		 * Sends a user message and streams the answer.
+		 * Sends a user message and streams the answer. Prepared attachment
+		 * records and the message are written in one IndexedDB transaction.
 		 *
-		 * @param {string} text user input
+		 * @param {string} text user input; empty is allowed with attachments
+		 * @param {Array<object>} files prepared attachment records
+		 * @return {Promise<boolean>} whether a message or memory command was accepted
 		 */
-		async send(text) {
+		async send(text, files = []) {
 			const content = text.trim()
-			if (content === '' || this.generating) {
-				return
+			if ((content === '' && files.length === 0) || this.generating || this.operationId !== null || this.opening) {
+				return false
+			}
+			if (files.length > MAX_ATTACHMENTS) {
+				showWarning(t('llmchat', 'maximal 5 anhänge pro nachricht'))
+				return false
 			}
 
 			const command = parseMemoryCommand(content)
 			if (command) {
-				await this.memoryCommand(content, command)
-				return
+				if (files.length > 0) {
+					showWarning(t('llmchat', 'anhänge können nicht zusammen mit einem memory-befehl gesendet werden'))
+					return false
+				}
+				return this.memoryCommand(content, command)
 			}
 
-			await this.ensureChat()
+			const context = this.beginOperation()
+			try {
+				const chat = await this.ensureOperationChat(context)
+				if (!chat) {
+					if (this.isOperationCurrent(context)) {
+						throw new Error(t('llmchat', 'Der chat wurde zwischenzeitlich gelöscht.'))
+					}
+					this.finishOperation(context)
+					return false
+				}
+				if (!this.isOperationCurrent(context)) {
+					this.finishOperation(context)
+					return false
+				}
 
-			const message = {
-				id: db.uid(),
-				chat_id: this.activeId,
-				role: 'user',
-				content,
-				ts: Date.now(),
+				const message = {
+					id: db.uid(),
+					chat_id: context.chatId,
+					role: 'user',
+					content,
+					attachments: files.map((file) => file.id),
+					ts: Date.now(),
+				}
+				const records = files.map((file) => ({
+					...file,
+					chat_id: context.chatId,
+					message_id: message.id,
+				}))
+
+				await db.putMessageWithAttachments(message, records)
+				if (!this.canWriteOperation(context)) {
+					this.finishOperation(context)
+					return false
+				}
+				// These are the operation's own arrays. If openChat() replaced the
+				// visible arrays meanwhile, they are detached and cannot leak into it.
+				context.messages.push(message)
+				context.attachments.push(...records)
+				if (!this.isOperationCurrent(context)) {
+					this.finishOperation(context)
+					return true
+				}
+
+				this.complete(context).catch((error) => {
+					if (this.isOperationCurrent(context) && this.activeId === context.chatId) {
+						this.error = error.message
+					}
+				})
+				return true
+			} catch (error) {
+				this.finishOperation(context)
+				throw error
 			}
-
-			await db.putMessage(message)
-			this.messages.push(message)
-
-			await this.complete()
 		},
 
 		/**
@@ -593,85 +808,154 @@ export const useChatStore = defineStore('chat', {
 		 * silently went somewhere else.
 		 *
 		 * @param {number|null} profileId profile to answer with, or null for the current one
+		 * @return {Promise<boolean>} whether regeneration started
 		 */
 		async regenerate(profileId = null) {
-			if (this.generating) {
-				return
+			if (this.generating || this.operationId !== null || this.opening || !this.activeId) {
+				return false
 			}
 
-			if (profileId && profileId !== this.activeChat?.profile_id) {
-				await this.setProfile(profileId)
-			}
+			const context = this.beginOperation()
+			try {
+				if (profileId && profileId !== this.activeChat?.profile_id) {
+					const config = useConfigStore()
+					const profile = config.profileById(profileId)
+					if (!profile) {
+						this.finishOperation(context)
+						return false
+					}
+					context.profile = profile
+					context.connection = config.connectionById(profile.connection_id)
+					await this.touchChatById(context.chatId, { profile_id: profileId })
+				}
+				if (!this.isOperationCurrent(context)) {
+					this.finishOperation(context)
+					return false
+				}
 
-			const lastAssistant = [...this.messages].reverse().find((m) => m.role === 'assistant')
-			if (lastAssistant) {
-				await db.deleteMessages([lastAssistant.id])
-				this.messages = this.messages.filter((m) => m.id !== lastAssistant.id)
-			}
+				const lastAssistant = [...context.messages].reverse().find((message) => message.role === 'assistant')
+				if (lastAssistant) {
+					await db.deleteMessages([lastAssistant.id])
+					if (!this.isOperationCurrent(context)) {
+						this.finishOperation(context)
+						return false
+					}
+					const index = context.messages.findIndex((message) => message.id === lastAssistant.id)
+					if (index !== -1) {
+						context.messages.splice(index, 1)
+					}
+				}
 
-			await this.complete()
+				this.complete(context).catch((error) => {
+					if (this.isOperationCurrent(context) && this.activeId === context.chatId) {
+						this.error = error.message
+					}
+				})
+				return true
+			} catch (error) {
+				if (this.isOperationCurrent(context) && this.activeId === context.chatId) {
+					this.error = error.message
+				}
+				this.finishOperation(context)
+				return false
+			}
 		},
 
 		/**
 		 * Edits a user message and drops everything after it, then regenerates
-		 * ("edit & retry from here", spec §5).
+		 * ("edit & retry from here", spec §5). Attachments stay unless their ids
+		 * are explicitly removed from attachmentIds.
 		 *
 		 * @param {string} messageId message to edit
 		 * @param {string} newContent replacement text
+		 * @param {Array<string>|null} attachmentIds attachment ids to keep
+		 * @return {Promise<boolean>} whether the edit was persisted
 		 */
-		async editAndRetry(messageId, newContent) {
-			if (this.generating) {
-				return
+		async editAndRetry(messageId, newContent, attachmentIds = null) {
+			if (this.generating || this.operationId !== null || this.opening || !this.activeId) {
+				return false
 			}
 
-			const index = this.messages.findIndex((m) => m.id === messageId)
-			if (index === -1) {
-				return
+			const context = this.beginOperation()
+			try {
+				const index = context.messages.findIndex((message) => message.id === messageId)
+				if (index === -1) {
+					this.finishOperation(context)
+					return false
+				}
+
+				const original = context.messages[index]
+				const keptIds = attachmentIds ?? original.attachments ?? []
+				const content = newContent.trim()
+				if (content === '' && keptIds.length === 0) {
+					this.finishOperation(context)
+					return false
+				}
+				const removedIds = (original.attachments ?? []).filter((id) => !keptIds.includes(id))
+				const tailIds = context.messages.slice(index + 1).map((message) => message.id)
+				const edited = { ...original, content, attachments: keptIds }
+				await db.rewriteMessage(edited, {
+					deleteMessageIds: tailIds,
+					deleteAttachmentIds: removedIds,
+				})
+				if (!this.canWriteOperation(context)) {
+					this.finishOperation(context)
+					return false
+				}
+
+				context.messages.splice(index, context.messages.length - index, edited)
+				const keptAttachments = context.attachments.filter((attachment) => !removedIds.includes(attachment.id)
+					&& !tailIds.includes(attachment.message_id))
+				context.attachments.splice(0, context.attachments.length, ...keptAttachments)
+				if (!this.isOperationCurrent(context)) {
+					this.finishOperation(context)
+					return true
+				}
+
+				this.complete(context).catch((error) => {
+					if (this.isOperationCurrent(context) && this.activeId === context.chatId) {
+						this.error = error.message
+					}
+				})
+				return true
+			} catch (error) {
+				this.finishOperation(context)
+				throw error
 			}
-
-			const tail = this.messages.slice(index + 1)
-			if (tail.length > 0) {
-				await db.deleteMessages(tail.map((m) => m.id))
-			}
-
-			const edited = { ...this.messages[index], content: newContent.trim() }
-			await db.putMessage(edited)
-
-			this.messages = [...this.messages.slice(0, index), edited]
-
-			await this.complete()
 		},
 
-		async complete() {
+		/** @param {object} context fixed operation context */
+		async complete(context) {
 			const config = useConfigStore()
-			const profile = this.activeProfile
-			const connection = this.activeConnection
+			const { profile, connection, chatId } = context
 
+			if (!this.isOperationCurrent(context)) {
+				this.finishOperation(context)
+				return
+			}
 			if (!profile || !connection) {
-				this.error = t('llmchat', 'No usable profile — set up a connection and a profile first.')
+				if (this.isOperationCurrent(context) && this.activeId === chatId) {
+					this.error = t('llmchat', 'No usable profile — set up a connection and a profile first.')
+				}
+				this.finishOperation(context)
 				return
 			}
 
 			if (config.reloadRequired) {
-				this.error = t('llmchat', 'A new address was configured. Reload the page before chatting.')
+				if (this.isOperationCurrent(context) && this.activeId === chatId) {
+					this.error = t('llmchat', 'A new address was configured. Reload the page before chatting.')
+				}
+				this.finishOperation(context)
 				return
 			}
 
-			this.error = null
-			this.generating = true
-			this.controller = markRaw(new AbortController())
-			// held for the whole answer: abort() nulls this.controller, and
-			// every later read of it would either miss (?.signal.aborted is
-			// undefined) or throw (the loop's .signal). The signal itself
-			// stays aborted after its controller is gone, so passing this
-			// along is what makes the abort checks actually fire — and keeps
-			// the loop on the controller of *this* answer, not of whichever
-			// complete() ran last.
-			const signal = this.controller.signal
-
+			if (this.isOperationCurrent(context) && this.activeId === chatId) {
+				this.error = null
+			}
+			const signal = context.signal
 			const placeholder = {
 				id: db.uid(),
-				chat_id: this.activeId,
+				chat_id: chatId,
 				role: 'assistant',
 				content: '',
 				reasoning: '',
@@ -679,33 +963,43 @@ export const useChatStore = defineStore('chat', {
 				ts: Date.now(),
 				pending: true,
 			}
-			this.messages.push(placeholder)
+			context.messages.push(placeholder)
 
-			const history = this.messages
-				.filter((m) => !m.pending && isConversation(m))
-				.map((m) => ({ role: m.role, content: m.content }))
-
-			// 3.0.0: read once per chat, see useMemoryStore().snapshotFor()
+			const sourceMessages = context.messages
+				.filter((message) => !message.pending && isConversation(message))
 			const memoryProfile = config.memoryProfileFor(profile)
-			const chatId = this.activeId
+			let persisted = false
 
 			try {
+				// Only this main history gets attachments. Title, recap, compact and
+				// other side calls continue to receive plain text elsewhere.
+				const history = await toApiHistory(sourceMessages, context.attachments, {
+					vision: profile.vision === true,
+				})
+				if (!this.isOperationCurrent(context)) {
+					throw new DOMException('aborted', 'AbortError')
+				}
 				const memorySnapshot = memoryProfile
 					? await useMemoryStore().snapshotFor(chatId, memoryProfile, profile)
 					: null
+				if (!this.isOperationCurrent(context)) {
+					throw new DOMException('aborted', 'AbortError')
+				}
 
 				const result = await this.runAgentLoop({
-					connection,
-					profile,
+					context,
 					history,
 					placeholder,
 					signal,
 					memorySection: memorySnapshot?.section ?? '',
 				})
+				if (!this.isOperationCurrent(context)) {
+					throw new DOMException('aborted', 'AbortError')
+				}
 
 				// backends that use inline <think> instead of a separate field
 				const split = splitThink(result.content)
-				const target = this.messages.find((m) => m.id === placeholder.id)
+				const target = context.messages.find((message) => message.id === placeholder.id)
 				const final = {
 					...placeholder,
 					content: split.content || result.content,
@@ -715,58 +1009,70 @@ export const useChatStore = defineStore('chat', {
 					pending: false,
 				}
 
+				if (!this.canWriteOperation(context)) {
+					throw new DOMException('aborted', 'AbortError')
+				}
 				await db.putMessage(final)
-				const index = this.messages.findIndex((m) => m.id === placeholder.id)
+				persisted = true
+				const index = context.messages.findIndex((message) => message.id === placeholder.id)
 				if (index !== -1) {
-					this.messages.splice(index, 1, final)
+					context.messages.splice(index, 1, final)
+				}
+				if (!this.isOperationCurrent(context)) {
+					return
 				}
 
-				await this.touchChat()
-				await this.maybeGenerateTitle()
+				await this.touchChatById(chatId)
+				if (this.isOperationCurrent(context)) {
+					await this.maybeGenerateTitle(context)
+				}
 
 				// not awaited: recap runs next to the chat, the next message
 				// does not wait for the memory to be written
-				if (memoryProfile?.recap_enabled && final.content.trim() !== '') {
-					const question = [...history].reverse().find((m) => m.role === 'user')
+				if (this.isOperationCurrent(context) && memoryProfile?.recap_enabled && final.content.trim() !== '') {
+					const question = [...sourceMessages].reverse().find((message) => message.role === 'user')
 					this.startRecap({
 						memoryProfile,
 						chatProfile: profile,
 						messageId: final.id,
 						question: messageText(question?.content),
 						answer: messageText(final.content),
-					})
+					}).catch(() => {})
 				}
 
-				await this.checkStorage()
+				if (this.isOperationCurrent(context)) {
+					await this.checkStorage()
+				}
 			} catch (error) {
 				const aborted = error.name === 'AbortError'
-				const target = this.messages.find((m) => m.id === placeholder.id)
+				const target = context.messages.find((message) => message.id === placeholder.id)
+				const index = context.messages.findIndex((message) => message.id === placeholder.id)
 
-				const index = this.messages.findIndex((m) => m.id === placeholder.id)
-
-				if (aborted && target?.content && index !== -1) {
-					// keep what already arrived, it is still useful
+				if (persisted) {
+					// Post-save title/storage errors must not delete an answer that
+					// is already safely in IndexedDB.
+					if (!aborted && this.isOperationCurrent(context) && this.activeId === chatId) {
+						this.error = error.message
+					}
+				} else if (aborted && target?.content && index !== -1 && this.canWriteOperation(context)) {
+					// keep what already arrived, it is still useful. Re-find the
+					// index after the await: a transition may have changed the array.
 					const kept = { ...target, pending: false, aborted: true }
 					await db.putMessage(kept)
-					this.messages.splice(index, 1, kept)
+					const latestIndex = context.messages.findIndex((message) => message.id === placeholder.id)
+					if (latestIndex !== -1) {
+						context.messages.splice(latestIndex, 1, kept)
+					}
 				} else {
-					this.messages = this.messages.filter((m) => m.id !== placeholder.id)
-					if (!aborted) {
+					if (index !== -1 && target?.pending) {
+						context.messages.splice(index, 1)
+					}
+					if (!aborted && this.isOperationCurrent(context) && this.activeId === chatId) {
 						this.error = error.message
 					}
 				}
 			} finally {
-				// only tidy up what is still ours: after a stop, a newer
-				// answer may already own the controller and the dialogs.
-				// If this one was aborted, abort() has done the tidying
-				// already — resetting here would disarm the new answer's
-				// stop button and drop its approval dialog.
-				if (this.controller?.signal === signal) {
-					this.generating = false
-					this.controller = null
-					this.pendingApproval = null
-					this.pendingQuestions = null
-				}
+				this.finishOperation(context)
 			}
 		},
 
@@ -814,14 +1120,15 @@ export const useChatStore = defineStore('chat', {
 		 * — the user should see why a server's tools are missing, and a
 		 * toast per message would be noise.
 		 *
+		 * @param {object} context fixed operation context
 		 * @param {object} placeholder the pending assistant message
 		 * @param {AbortSignal} signal this answer's signal
 		 * @return {Promise<{definitions: Array, instructions: Array}>} for the loop
 		 */
-		async loadMcpTools(placeholder, signal) {
+		async loadMcpTools(context, placeholder, signal) {
 			const config = useConfigStore()
 			const note = (name, summary) => {
-				const target = this.messages.find((m) => m.id === placeholder.id)
+				const target = context.messages.find((m) => m.id === placeholder.id)
 				if (target) {
 					target.tool_log = [...(target.tool_log ?? []), { name, summary }]
 				}
@@ -906,20 +1213,20 @@ export const useChatStore = defineStore('chat', {
 		 * forever.
 		 *
 		 * @param {object} options loop options
-		 * @param {object} options.connection backend the answer is streamed from
-		 * @param {object} options.profile profile shaping the request
+		 * @param {object} options.context fixed chat/profile/connection/history context
 		 * @param {Array} options.history user-visible messages, without tool turns
 		 * @param {object} options.placeholder the pending assistant message
 		 * @param {AbortSignal} options.signal this answer's signal — see complete()
 		 * @param {string} [options.memorySection] the memory, as a prompt section
 		 * @return {Promise<{content: string, usage: object|null}>} final completion
 		 */
-		async runAgentLoop({ connection, profile, history, placeholder, signal, memorySection = '' }) {
+		async runAgentLoop({ context, history, placeholder, signal, memorySection = '' }) {
 			const config = useConfigStore()
+			const { connection, profile } = context
 			const maxRounds = config.toolRoundsFor(profile)
 
 			const onDelta = ({ content, reasoning }) => {
-				const target = this.messages.find((m) => m.id === placeholder.id)
+				const target = context.messages.find((m) => m.id === placeholder.id)
 				if (!target) {
 					return
 				}
@@ -936,7 +1243,7 @@ export const useChatStore = defineStore('chat', {
 			// turn (cached per page load in mcp.js) and fault tolerant — a
 			// server that is down costs its own tools, not the chat.
 			const mcpTools = enabledTools.includes('mcp')
-				? await this.loadMcpTools(placeholder, signal)
+				? await this.loadMcpTools(context, placeholder, signal)
 				: { definitions: [], instructions: [] }
 
 			let definitions = toolDefinitionsFor(enabledTools, { vision, mcp: mcpTools.definitions })
@@ -1026,7 +1333,7 @@ export const useChatStore = defineStore('chat', {
 
 				// text produced alongside tool calls is intermediate thinking
 				// aloud — drop it from the UI so only the final answer remains
-				const target = this.messages.find((m) => m.id === placeholder.id)
+				const target = context.messages.find((m) => m.id === placeholder.id)
 				if (target) {
 					target.content = ''
 				}
@@ -1178,15 +1485,6 @@ export const useChatStore = defineStore('chat', {
 			const { messageId } = options
 			this.liveRecaps = [...this.liveRecaps, messageId]
 
-			await this.patchMessage(messageId, {
-				memory_status: 'dreaming',
-				memory_log: [],
-				memory_error: null,
-				memory_profile_id: options.memoryProfile.id,
-				memory_undone: false,
-				memory_usage: [],
-			})
-
 			// The automatic compact runs queued *behind* this recap, so it
 			// always reports after the result below has been written. It only
 			// adds to the log; the status stays whatever the recap said.
@@ -1201,6 +1499,14 @@ export const useChatStore = defineStore('chat', {
 			}
 
 			try {
+				await this.patchMessage(messageId, {
+					memory_status: 'dreaming',
+					memory_log: [],
+					memory_error: null,
+					memory_profile_id: options.memoryProfile.id,
+					memory_undone: false,
+					memory_usage: [],
+				})
 				const result = await memory.recap({ ...options, onCompacted })
 				log = [...result.log, ...log]
 				usage = result.usage ? [{ call: 'recap', ...result.usage }, ...usage] : usage
@@ -1242,77 +1548,99 @@ export const useChatStore = defineStore('chat', {
 		 *
 		 * @param {string} content what the user typed
 		 * @param {{kind: string, text: string}} command parsed command
+		 * @return {Promise<boolean>} whether the note was persisted
 		 */
 		async memoryCommand(content, command) {
-			const config = useConfigStore()
-			const profile = this.activeProfile
-			const memoryProfile = config.memoryProfileFor(profile)
-
-			if (!memoryProfile) {
-				showWarning(t('llmchat', 'This profile is incognito — give it a memory under Settings → Profiles.'))
-				return
+			if (this.generating || this.operationId !== null || this.opening) {
+				return false
 			}
-			if (command.text === '') {
-				showWarning(command.kind === 'remember'
-					? t('llmchat', 'Remember what? Write it after /remember.')
-					: t('llmchat', 'Forget what? Write it after /forget.'))
-				return
+			const context = this.beginOperation()
+			try {
+				const config = useConfigStore()
+				const memoryProfile = config.memoryProfileFor(context.profile)
+				if (!memoryProfile) {
+					showWarning(t('llmchat', 'This profile is incognito — give it a memory under Settings → Profiles.'))
+					return false
+				}
+				if (command.text === '') {
+					showWarning(command.kind === 'remember'
+						? t('llmchat', 'Remember what? Write it after /remember.')
+						: t('llmchat', 'Forget what? Write it after /forget.'))
+					return false
+				}
+
+				const chat = await this.ensureOperationChat(context)
+				if (!chat || !this.isOperationCurrent(context)) {
+					return false
+				}
+				const note = {
+					id: db.uid(),
+					chat_id: context.chatId,
+					role: 'note',
+					kind: 'memory_note',
+					content,
+					ts: Date.now(),
+				}
+				await this.touchChatById(context.chatId)
+				if (!this.canWriteOperation(context)) {
+					return false
+				}
+				await db.putMessage(note)
+				if (!this.canWriteOperation(context)) {
+					return false
+				}
+				context.messages.push(note)
+
+				if (!this.isOperationCurrent(context)) {
+					return true
+				}
+				this.startRecap({
+					memoryProfile,
+					chatProfile: context.profile,
+					messageId: note.id,
+					question: command.text,
+					answer: '',
+					command,
+				}).catch((error) => {
+					if (this.activeId === context.chatId) {
+						this.error = error.message
+					}
+				})
+				return true
+			} finally {
+				this.finishOperation(context)
 			}
-
-			await this.ensureChat()
-
-			const note = {
-				id: db.uid(),
-				chat_id: this.activeId,
-				role: 'note',
-				kind: 'memory_note',
-				content,
-				ts: Date.now(),
-			}
-			await db.putMessage(note)
-			this.messages.push(note)
-			await this.touchChat()
-
-			await this.startRecap({
-				memoryProfile,
-				chatProfile: profile,
-				messageId: note.id,
-				question: command.text,
-				answer: '',
-				command,
-			})
 		},
 
 		/**
 		 * Spec §5.1: generated once after the first exchange, cached, never
 		 * regenerated. Falls back to the first 40 characters on failure.
+		 * Uses only the captured operation context, never the currently open chat.
 		 *
-		 * Everything is captured before the first await: generating takes a
-		 * second or two, and writing through activeChat afterwards would
-		 * hand the title to whichever chat was opened in the meantime. The
-		 * write goes to the captured id instead — the chat it belongs to.
+		 * @param {object} context fixed operation context
 		 */
-		async maybeGenerateTitle() {
-			const chat = this.activeChat
+		async maybeGenerateTitle(context) {
+			const chat = this.chats.find((entry) => entry.id === context.chatId)
 			if (!chat || chat.title) {
 				return
 			}
 
-			const question = this.messages.find((m) => m.role === 'user')
-			const answer = this.messages.find((m) => m.role === 'assistant')
+			const question = context.messages.find((message) => message.role === 'user')
+			const answer = context.messages.find((message) => message.role === 'assistant')
 			if (!question || !answer) {
 				return
 			}
 
+			const firstAttachment = context.attachments.find((attachment) => question.attachments?.includes(attachment.id))
 			const fallback = question.content.slice(0, 40).trim()
-			const connection = this.activeConnection
-			const profile = this.activeProfile
+				|| firstAttachment?.name?.slice(0, 40)
+				|| t('llmchat', 'chat mit anhang')
 
 			let title = fallback
 			try {
 				title = (await generateTitle({
-					connection,
-					profile,
+					connection: context.connection,
+					profile: context.profile,
 					question: question.content,
 					answer: answer.content,
 				})) || fallback
@@ -1320,24 +1648,14 @@ export const useChatStore = defineStore('chat', {
 				// the fallback title is already set
 			}
 
-			// gone while generating, renamed by hand, or wiped by
-			// delete-all: nothing to write into
-			const current = this.chats.find((c) => c.id === chat.id)
+			// gone while generating, renamed by hand, or wiped by delete-all:
+			// nothing to write into. The id, not activeId, selects the target.
+			const current = this.chats.find((entry) => entry.id === context.chatId)
 			if (!current || current.title) {
 				return
 			}
 
-			// patched onto the current entry rather than the captured one:
-			// a profile change or archive in the meantime must survive.
-			// updated_at stays — a title is not activity, the chat keeps
-			// its place in the list.
-			const updated = { ...current, title }
-			await db.putChat(updated)
-
-			const index = this.chats.findIndex((c) => c.id === chat.id)
-			if (index !== -1) {
-				this.chats.splice(index, 1, updated)
-			}
+			await this.writeChat({ ...current, title })
 		},
 
 		/**
@@ -1354,19 +1672,46 @@ export const useChatStore = defineStore('chat', {
 				return
 			}
 
-			const markdown = archiveMarkdown(this.messages)
-			if (markdown === '') {
-				return
-			}
+			const chatId = chat.id
+			const createdAt = new Date(chat.created_at ?? Date.now()).toISOString()
+			const title = chat.title || t('llmchat', 'Untitled chat')
 
 			try {
-				const result = await api.archive({
-					title: chat.title || t('llmchat', 'Untitled chat'),
-					markdown,
-					created_at: new Date(chat.created_at ?? Date.now()).toISOString(),
-				})
+				// Never mix the captured title with a newly opened chat's mutable
+				// state while awaiting IndexedDB or the archive request.
+				const [messages, records] = await Promise.all([
+					db.listMessages(chatId),
+					db.listAttachments(chatId),
+				])
+				const slug = archiveSlug(title, createdAt)
+				const markdown = archiveMarkdown(messages, records, slug)
+				if (markdown === '') {
+					return
+				}
+				const files = records.filter((record) => record.archive_name)
 
-				await this.touchChat({ archived_path: result.path })
+				let payload = { title, markdown, created_at: createdAt }
+				if (files.length > 0) {
+					payload = new FormData()
+					payload.append('title', title)
+					payload.append('markdown', markdown)
+					payload.append('created_at', createdAt)
+					payload.append('slug', slug)
+					payload.append('attachment_count', String(files.length))
+					for (const record of files) {
+						payload.append('files[]', record.bytes, record.archive_name)
+					}
+				}
+				const result = await api.archive(payload)
+
+				const current = this.chats.find((entry) => entry.id === chatId)
+				if (current) {
+					await this.writeChat({
+						...current,
+						archived_path: result.path,
+						updated_at: Date.now(),
+					})
+				}
 				showSuccess(t('llmchat', 'Archived to {path}', { path: result.path }))
 
 				return result

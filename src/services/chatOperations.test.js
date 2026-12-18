@@ -1,0 +1,658 @@
+/** Run: node --test src/services/chatOperations.test.js
+ * Exercises the real chat store with pinia. registerHooks() replaces only
+ * browser, network and persistence imports; no browser or new dependency needed.
+ */
+
+import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
+import { beforeEach, test } from 'node:test'
+import { createPinia, setActivePinia } from 'pinia'
+
+const KEY = Symbol.for('llmchat.chat-operations-test')
+const STATE = 'globalThis[Symbol.for("llmchat.chat-operations-test")]'
+const harness = { handlers: {} }
+globalThis[KEY] = harness
+
+function plain(value) {
+	return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+}
+
+function deferred() {
+	let resolve
+	let reject
+	const promise = new Promise((res, rej) => {
+		resolve = res
+		reject = rej
+	})
+	return { promise, resolve, reject }
+}
+
+async function flush() {
+	await new Promise((resolve) => setImmediate(resolve))
+}
+
+async function waitFor(predicate, label) {
+	for (let attempt = 0; attempt < 50; attempt++) {
+		if (predicate()) {
+			return
+		}
+		await flush()
+	}
+	assert.fail(`timed out waiting for ${label}`)
+}
+
+function resetHarness() {
+	harness.calls = {
+		sendWrites: [],
+		finalWrites: [],
+		completions: [],
+		histories: [],
+		messageReads: [],
+		attachmentReads: [],
+		chatWrites: [],
+		deletedChats: [],
+		deletedMessages: [],
+		rewrites: [],
+		titles: [],
+		archives: [],
+	}
+	harness.gates = {
+		send: null,
+		history: null,
+		completion: null,
+		finalWrite: null,
+		chatWrite: null,
+		deleteChat: null,
+		title: null,
+		archive: null,
+		reads: new Map(),
+	}
+	harness.errors = { putChat: null, storage: null, completion: null, history: null }
+	harness.readData = { messages: {}, attachments: {} }
+	harness.persisted = { messages: [], attachments: [], chats: [] }
+	harness.initialState = {}
+	harness.notifications = []
+	harness.completionContent = 'answer'
+	harness.generatedTitle = 'generated title'
+	harness.uidSerial = 0
+	harness.memoryStore = {
+		snapshotFor: async () => {
+			throw new Error('unexpected memory snapshot')
+		},
+	}
+}
+
+Object.assign(harness.handlers, {
+	uid: () => `test-id-${++harness.uidSerial}`,
+	async putMessageWithAttachments(message, attachments) {
+		const entry = { message: plain(message), attachments: plain(attachments) }
+		harness.calls.sendWrites.push(entry)
+		if (harness.gates.send) {
+			await harness.gates.send.promise
+		}
+		harness.persisted.messages.push(entry.message)
+		harness.persisted.attachments.push(...entry.attachments)
+		return entry.message
+	},
+	async putMessage(message) {
+		const stored = plain(message)
+		harness.calls.finalWrites.push(stored)
+		if (harness.gates.finalWrite) {
+			await harness.gates.finalWrite.promise
+		}
+		harness.persisted.messages.push(stored)
+		return stored
+	},
+	async putChat(chat) {
+		const stored = plain(chat)
+		harness.calls.chatWrites.push(stored)
+		if (harness.gates.chatWrite) {
+			await harness.gates.chatWrite.promise
+		}
+		if (harness.errors.putChat) {
+			throw harness.errors.putChat
+		}
+		harness.persisted.chats.push(stored)
+		return stored
+	},
+	async listMessages(chatId) {
+		harness.calls.messageReads.push(chatId)
+		const gate = harness.gates.reads.get(`messages:${chatId}`)
+		if (gate) {
+			await gate.promise
+		}
+		return plain(harness.readData.messages[chatId] ?? [])
+	},
+	async listAttachments(chatId) {
+		harness.calls.attachmentReads.push(chatId)
+		const gate = harness.gates.reads.get(`attachments:${chatId}`)
+		if (gate) {
+			await gate.promise
+		}
+		return plain(harness.readData.attachments[chatId] ?? [])
+	},
+	async deleteMessages(ids) {
+		harness.calls.deletedMessages.push([...ids])
+	},
+	async rewriteMessage(message, deletions) {
+		harness.calls.rewrites.push({ message: plain(message), deletions: plain(deletions) })
+	},
+	async storageEstimate() {
+		if (harness.errors.storage) {
+			throw harness.errors.storage
+		}
+		return null
+	},
+	async createChat() {
+		throw new Error('unexpected createChat')
+	},
+	async deleteChat(id) {
+		harness.calls.deletedChats.push(id)
+		if (harness.gates.deleteChat) {
+			await harness.gates.deleteChat.promise
+		}
+		harness.persisted.chats = harness.persisted.chats.filter((chat) => chat.id !== id)
+		harness.persisted.messages = harness.persisted.messages.filter((message) => message.chat_id !== id)
+		harness.persisted.attachments = harness.persisted.attachments.filter((attachment) => attachment.chat_id !== id)
+	},
+	async archive(payload) {
+		harness.calls.archives.push(payload)
+		if (harness.gates.archive) {
+			await harness.gates.archive.promise
+		}
+		return { path: 'Archive/chat.md' }
+	},
+	async toApiHistory(messages, attachments, options) {
+		const entry = { messages: plain(messages), attachments: plain(attachments), options: plain(options) }
+		harness.calls.histories.push(entry)
+		if (harness.gates.history) {
+			await harness.gates.history.promise
+		}
+		if (harness.errors.history) {
+			throw harness.errors.history
+		}
+		return entry.messages.map((message) => ({
+			role: message.role,
+			content: message.content,
+			attachments: message.attachments ?? [],
+		}))
+	},
+	async streamCompletion(options) {
+		harness.calls.completions.push({
+			connection: plain(options.connection),
+			profile: plain(options.profile),
+			messages: plain(options.messages),
+			tools: plain(options.tools),
+			signal: options.signal,
+		})
+		if (harness.gates.completion) {
+			await harness.gates.completion.promise
+		}
+		if (harness.errors.completion) {
+			throw harness.errors.completion
+		}
+		return {
+			content: harness.completionContent,
+			reasoning: '',
+			usage: null,
+			toolCalls: [],
+			finishReason: 'stop',
+		}
+	},
+	estimateTokens: () => 0,
+	splitThink: (content) => ({ content: String(content), reasoning: '' }),
+	async generateTitle(options) {
+		harness.calls.titles.push(plain(options))
+		if (harness.gates.title) {
+			await harness.gates.title.promise
+		}
+		return harness.generatedTitle
+	},
+	loadState: (app, key, fallback) => (Object.hasOwn(harness.initialState, key)
+		? harness.initialState[key]
+		: fallback),
+	t: (app, text, variables = {}) => text.replace(/\{(\w+)\}/g, (match, key) => variables[key] ?? match),
+	parseMemoryCommand: () => null,
+	messageText: (content) => String(content ?? ''),
+	archiveMarkdown: () => 'archived markdown',
+	archiveSlug: () => 'archive-slug',
+	alwaysNeedsApproval: () => false,
+	needsApproval: () => false,
+	toolDefinitionsFor: () => [],
+	executeTool: async () => {
+		throw new Error('unexpected tool execution')
+	},
+	describeFunction: () => null,
+	definitionsFor: async () => ({ definitions: [], instructions: [], failures: [] }),
+	invalidate: () => {},
+})
+
+function handlerModule(names) {
+	return names.map((name) => `export function ${name}(...args) { return ${STATE}.handlers.${name}(...args) }`).join('\n')
+}
+
+const stubSources = {
+	'@nextcloud/dialogs': ['showError', 'showSuccess', 'showWarning'].map((name) => (
+		`export function ${name}(...args) { ${STATE}.notifications.push({ name: '${name}', args }) }`
+	)).join('\n'),
+	'@nextcloud/l10n': handlerModule(['t']),
+	'@nextcloud/initial-state': handlerModule(['loadState']),
+	'../services/api.js': 'export const api = { archive: (...args) => globalThis[Symbol.for("llmchat.chat-operations-test")].handlers.archive(...args) }',
+	'../services/archive.js': handlerModule(['archiveMarkdown', 'archiveSlug']),
+	'../services/attachmentContent.js': handlerModule(['toApiHistory']),
+	'../services/attachments.js': 'export const MAX_ATTACHMENTS = 5',
+	'../services/db.js': handlerModule([
+		'uid',
+		'putMessageWithAttachments',
+		'putMessage',
+		'putChat',
+		'listMessages',
+		'listAttachments',
+		'deleteMessages',
+		'rewriteMessage',
+		'storageEstimate',
+		'createChat',
+		'deleteChat',
+	]),
+	'../services/llm.js': handlerModule(['estimateTokens', 'generateTitle', 'splitThink', 'streamCompletion']),
+	'../services/mcp.js': `${handlerModule(['describeFunction', 'definitionsFor', 'invalidate'])}\nexport const MCP_OAUTH_CHANNEL = 'test-mcp-oauth'`,
+	'../services/memory.js': handlerModule(['messageText', 'parseMemoryCommand']),
+	'../services/tools.js': handlerModule(['alwaysNeedsApproval', 'executeTool', 'needsApproval', 'toolDefinitionsFor']),
+	'./memory.js': `export function useMemoryStore() { return ${STATE}.memoryStore }`,
+}
+
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		const source = stubSources[specifier]
+		if (source !== undefined) {
+			return {
+				url: `data:text/javascript;charset=utf-8,${encodeURIComponent(source)}`,
+				shortCircuit: true,
+			}
+		}
+		return nextResolve(specifier, context)
+	},
+})
+
+const { useChatStore } = await import('../store/chat.js')
+const { useConfigStore } = await import('../store/config.js')
+
+function makeConnection(id) {
+	return { id: `connection-${id.toLowerCase()}`, base_url: `https://${id.toLowerCase()}.invalid/v1` }
+}
+
+function makeProfile(id) {
+	const suffix = id.toLowerCase()
+	return {
+		id: `profile-${suffix}`,
+		connection_id: `connection-${suffix}`,
+		model: `model-${suffix}`,
+		system_prompt: `prompt-${suffix}`,
+		enabled_tools: [],
+		streaming: false,
+		vision: true,
+		tool_approval: false,
+	}
+}
+
+function makeChat(id, profileId) {
+	return {
+		id,
+		title: `${id} title`,
+		profile_id: profileId,
+		archived_path: null,
+		created_at: 1,
+		updated_at: 1,
+	}
+}
+
+function makeMessage(id, chatId, content, role = 'user', attachments = []) {
+	return { id, chat_id: chatId, role, content, attachments, ts: 1 }
+}
+
+function makeAttachment(id, chatId, messageId) {
+	return { id, chat_id: chatId, message_id: messageId, name: `${id}.txt`, kind: 'text', text: `${id} text` }
+}
+
+function setupStore() {
+	const config = useConfigStore()
+	config.connections = [makeConnection('A'), makeConnection('B')]
+	config.profiles = [makeProfile('A'), makeProfile('B')]
+	config.settings = {
+		...config.settings,
+		default_profile_id: 'profile-a',
+		max_tool_rounds: 3,
+		skills_enabled: false,
+	}
+	config.skills = []
+	config.memoryProfiles = []
+	config.mcpServers = []
+	config.reloadRequired = false
+
+	const aMessages = [
+		makeMessage('a-user', 'A', 'a old question', 'user', ['a-old-file']),
+		makeMessage('a-assistant', 'A', 'a old answer', 'assistant'),
+	]
+	const aAttachments = [makeAttachment('a-old-file', 'A', 'a-user')]
+	const bMessages = [makeMessage('b-user', 'B', 'b old question')]
+	const bAttachments = [makeAttachment('b-old-file', 'B', 'b-user')]
+	const cMessages = [makeMessage('c-user', 'C', 'c old question')]
+	const cAttachments = [makeAttachment('c-old-file', 'C', 'c-user')]
+
+	const store = useChatStore()
+	store.chats = [
+		makeChat('A', 'profile-a'),
+		makeChat('B', 'profile-b'),
+		makeChat('C', 'profile-b'),
+	]
+	store.activeId = 'A'
+	store.messages = plain(aMessages)
+	store.attachments = plain(aAttachments)
+	store.loading = false
+	harness.persisted.chats = plain(store.chats)
+
+	harness.readData = {
+		messages: { A: aMessages, B: bMessages, C: cMessages },
+		attachments: { A: aAttachments, B: bAttachments, C: cAttachments },
+	}
+
+	return { store, config, aMessages, aAttachments, bMessages, bAttachments, cMessages, cAttachments }
+}
+
+beforeEach(() => {
+	resetHarness()
+	setActivePinia(createPinia())
+})
+
+test('deferred send invalidated by openChat cannot leak into B or start a completion', async () => {
+	const { store, aMessages, aAttachments, bMessages, bAttachments } = setupStore()
+	const detachedMessages = store.messages
+	const detachedAttachments = store.attachments
+	const sendGate = deferred()
+	harness.gates.send = sendGate
+
+	const sending = store.send('a new question', [makeAttachment('a-new-file', '', '')])
+	await waitFor(() => harness.calls.sendWrites.length === 1, 'deferred send write')
+	await store.openChat('B')
+
+	assert.equal(store.activeId, 'B')
+	assert.equal(store.operationId, null)
+	assert.deepEqual(plain(store.messages), bMessages)
+	assert.deepEqual(plain(store.attachments), bAttachments)
+
+	sendGate.resolve()
+	assert.equal(await sending, false)
+	await flush()
+
+	assert.equal(harness.calls.histories.length, 0)
+	assert.equal(harness.calls.completions.length, 0)
+	assert.equal(harness.calls.finalWrites.length, 0)
+	assert.deepEqual(plain(store.messages), bMessages)
+	assert.deepEqual(plain(store.attachments), bAttachments)
+	assert.deepEqual(plain(detachedMessages), aMessages)
+	assert.deepEqual(plain(detachedAttachments), aAttachments)
+	assert.equal(harness.calls.sendWrites[0].message.chat_id, 'A')
+	assert.equal(harness.calls.sendWrites[0].attachments[0].chat_id, 'A')
+	assert.ok(harness.persisted.messages.every((message) => message.chat_id === 'A'))
+	assert.ok(harness.persisted.attachments.every((attachment) => attachment.chat_id === 'A'))
+})
+
+test('complete keeps A profile, connection and history fixed after B opens', async () => {
+	const { store, bMessages, bAttachments } = setupStore()
+	const completionGate = deferred()
+	harness.gates.completion = completionGate
+	const context = store.beginOperation()
+	const detachedMessages = context.messages
+	context.messages.push(makeMessage('a-new', 'A', 'a new question', 'user', ['a-new-file']))
+	context.attachments.push(makeAttachment('a-new-file', 'A', 'a-new'))
+
+	const completing = store.complete(context)
+	await waitFor(() => harness.calls.completions.length === 1, 'A completion')
+
+	const call = harness.calls.completions[0]
+	assert.equal(context.chatId, 'A')
+	assert.equal(call.connection.id, 'connection-a')
+	assert.equal(call.profile.id, 'profile-a')
+	assert.equal(call.profile.model, 'model-a')
+	assert.equal(call.profile.system_prompt, 'prompt-a')
+	assert.deepEqual(call.messages.map((message) => message.content), [
+		'a old question',
+		'a old answer',
+		'a new question',
+	])
+	assert.deepEqual(harness.calls.histories[0].attachments.map((attachment) => attachment.id), [
+		'a-old-file',
+		'a-new-file',
+	])
+	assert.ok(call.messages.every((message) => !String(message.content).includes('b old')))
+
+	await store.openChat('B')
+	assert.equal(context.signal.aborted, true)
+	assert.notEqual(context.messages, store.messages)
+	completionGate.resolve()
+	await completing
+
+	assert.equal(harness.calls.completions.length, 1)
+	assert.equal(harness.calls.finalWrites.length, 0)
+	assert.deepEqual(plain(store.messages), bMessages)
+	assert.deepEqual(plain(store.attachments), bAttachments)
+	assert.equal(detachedMessages.some((message) => message.chat_id === 'B'), false)
+})
+
+test('deferred send locks retry actions and manual abort cannot strand the operation lock', async () => {
+	const { store } = setupStore()
+	const sendGate = deferred()
+	harness.gates.send = sendGate
+	const sending = store.send('a new question', [makeAttachment('a-new-file', '', '')])
+	await waitFor(() => harness.calls.sendWrites.length === 1, 'deferred send write')
+	const serial = store.operationSerial
+
+	assert.equal(await store.regenerate(), false)
+	assert.equal(await store.editAndRetry('a-user', 'changed'), false)
+	assert.equal(harness.calls.completions.length, 0)
+	assert.equal(harness.calls.deletedMessages.length, 0)
+	assert.equal(harness.calls.rewrites.length, 0)
+
+	store.abort()
+	assert.equal(store.operationId, serial)
+	assert.equal(store.generating, true)
+	assert.equal(await store.regenerate(), false)
+	assert.equal(await store.editAndRetry('a-user', 'changed'), false)
+	assert.equal(await store.send('second question'), false)
+	assert.equal(store.operationSerial, serial)
+	assert.equal(harness.calls.completions.length, 0)
+
+	sendGate.resolve()
+	assert.equal(await sending, true)
+	assert.equal(harness.calls.completions.length, 0)
+	assert.equal(store.operationId, null, 'settled aborted send must release its operation id')
+	assert.equal(store.generating, false, 'settled aborted send must release its generating lock')
+})
+
+test('manual abort during completion blocks new operations until the old finally', async () => {
+	const { store } = setupStore()
+	const completionGate = deferred()
+	harness.gates.completion = completionGate
+	const context = store.beginOperation()
+	const completing = store.complete(context)
+	await waitFor(() => harness.calls.completions.length === 1, 'old completion')
+
+	store.abort()
+	assert.equal(store.operationId, context.id)
+	assert.equal(store.generating, true)
+	assert.equal(await store.regenerate(), false)
+	assert.equal(await store.editAndRetry('a-user', 'changed'), false)
+	assert.equal(await store.send('second question'), false)
+	assert.equal(store.operationSerial, context.id)
+	assert.equal(harness.calls.completions.length, 1)
+
+	completionGate.resolve()
+	await completing
+	assert.equal(store.operationId, null)
+	assert.equal(store.generating, false)
+	assert.equal(store.controller, null)
+	assert.equal(harness.calls.completions.length, 1)
+
+	const next = store.beginOperation()
+	assert.equal(next.id, context.id + 1)
+	store.finishOperation(next)
+})
+
+test('openChat detaches old arrays immediately and stale reads cannot overwrite a newer chat', async () => {
+	const { store, bMessages, bAttachments, cMessages, cAttachments } = setupStore()
+	const oldMessages = store.messages
+	const oldAttachments = store.attachments
+	const bRead = deferred()
+	const cRead = deferred()
+	for (const kind of ['messages', 'attachments']) {
+		harness.gates.reads.set(`${kind}:B`, bRead)
+		harness.gates.reads.set(`${kind}:C`, cRead)
+	}
+
+	const openingB = store.openChat('B')
+	assert.equal(store.activeId, 'B')
+	assert.equal(store.opening, true)
+	assert.deepEqual(store.messages, [])
+	assert.deepEqual(store.attachments, [])
+	assert.notEqual(store.messages, oldMessages)
+	assert.notEqual(store.attachments, oldAttachments)
+	assert.equal(await store.send('must not start'), false)
+	assert.equal(store.operationSerial, 0)
+
+	assert.equal(store.beginOperation(), null)
+	assert.equal(store.operationSerial, 0)
+
+	const openingC = store.openChat('C')
+	assert.equal(store.activeId, 'C')
+	assert.deepEqual(store.messages, [])
+	assert.deepEqual(store.attachments, [])
+	cRead.resolve()
+	await openingC
+	assert.deepEqual(plain(store.messages), cMessages)
+	assert.deepEqual(plain(store.attachments), cAttachments)
+
+	bRead.resolve()
+	await openingB
+	assert.equal(store.activeId, 'C')
+	assert.equal(store.opening, false)
+	assert.deepEqual(plain(store.messages), cMessages)
+	assert.deepEqual(plain(store.attachments), cAttachments)
+	assert.notDeepEqual(plain(store.messages), bMessages)
+	assert.notDeepEqual(plain(store.attachments), bAttachments)
+})
+
+test('post-save storage error preserves the persisted final answer', async () => {
+	const { store } = setupStore()
+	harness.completionContent = 'persisted final'
+	harness.errors.storage = new Error('post-save storage failure')
+
+	assert.equal(await store.send('final question'), true)
+	await waitFor(
+		() => store.operationId === null && harness.calls.finalWrites.length === 1,
+		'post-save completion cleanup',
+	)
+
+	const final = harness.calls.finalWrites[0]
+	assert.equal(final.chat_id, 'A')
+	assert.equal(final.content, 'persisted final')
+	assert.equal(final.pending, false)
+	assert.ok(harness.persisted.messages.some((message) => message.id === final.id && message.content === 'persisted final'))
+	assert.ok(store.messages.some((message) => message.id === final.id && message.content === 'persisted final' && !message.pending))
+	assert.equal(store.error, 'post-save storage failure')
+	assert.equal(harness.calls.deletedMessages.length, 0)
+	assert.equal(harness.calls.completions[0].connection.id, 'connection-a')
+	assert.equal(harness.calls.completions[0].profile.id, 'profile-a')
+})
+
+test('deleting an unrelated chat preserves the active load and operation', async () => {
+	const { store, bMessages, bAttachments } = setupStore()
+	const bRead = deferred()
+	for (const kind of ['messages', 'attachments']) {
+		harness.gates.reads.set(`${kind}:B`, bRead)
+	}
+
+	const opening = store.openChat('B')
+	const serial = store.openSerial
+	const deleting = store.deleteChat('C')
+	await deleting
+
+	assert.equal(store.activeId, 'B')
+	assert.equal(store.openSerial, serial)
+	assert.equal(store.opening, true)
+	bRead.resolve()
+	await opening
+	assert.deepEqual(plain(store.messages), bMessages)
+	assert.deepEqual(plain(store.attachments), bAttachments)
+
+	const context = store.beginOperation()
+	await store.deleteChat('A')
+	assert.equal(context.signal.aborted, false)
+	assert.equal(store.operationId, context.id)
+	store.finishOperation(context)
+})
+
+test('title completion during delete cannot resurrect the chat', async () => {
+	const { store } = setupStore()
+	store.chats.find((chat) => chat.id === 'A').title = ''
+	const context = {
+		chatId: 'A',
+		messages: store.messages,
+		attachments: store.attachments,
+		connection: { id: 'connection-a' },
+		profile: { id: 'profile-a' },
+	}
+	const titleGate = deferred()
+	const deleteGate = deferred()
+	harness.gates.title = titleGate
+	harness.gates.deleteChat = deleteGate
+
+	const titling = store.maybeGenerateTitle(context)
+	await waitFor(() => harness.calls.titles.length === 1, 'title request')
+	const deleting = store.deleteChat('A')
+	await waitFor(() => harness.calls.deletedChats.length === 1, 'delete start')
+	titleGate.resolve()
+	await titling
+
+	assert.equal(harness.calls.chatWrites.length, 0)
+	deleteGate.resolve()
+	await deleting
+	assert.equal(store.chats.some((chat) => chat.id === 'A'), false)
+	assert.equal(harness.persisted.chats.some((chat) => chat.id === 'A'), false)
+})
+
+test('archive completion during delete cannot resurrect the chat', async () => {
+	const { store } = setupStore()
+	const archiveGate = deferred()
+	const deleteGate = deferred()
+	harness.gates.archive = archiveGate
+	harness.gates.deleteChat = deleteGate
+
+	const archiving = store.archive()
+	await waitFor(() => harness.calls.archives.length === 1, 'archive request')
+	const deleting = store.deleteChat('A')
+	await waitFor(() => harness.calls.deletedChats.length === 1, 'delete start')
+	archiveGate.resolve()
+	await archiving
+
+	assert.equal(harness.calls.chatWrites.length, 0)
+	deleteGate.resolve()
+	await deleting
+	assert.equal(store.chats.some((chat) => chat.id === 'A'), false)
+	assert.equal(harness.persisted.chats.some((chat) => chat.id === 'A'), false)
+})
+
+test('a chat write already in flight is cleaned up after a concurrent delete', async () => {
+	const { store } = setupStore()
+	const writeGate = deferred()
+	harness.gates.chatWrite = writeGate
+
+	const writing = store.touchChatById('A', { title: 'late title' })
+	await waitFor(() => harness.calls.chatWrites.length === 1, 'chat write')
+	await store.deleteChat('A')
+	writeGate.resolve()
+	assert.equal(await writing, null)
+
+	assert.equal(store.chats.some((chat) => chat.id === 'A'), false)
+	assert.equal(harness.persisted.chats.some((chat) => chat.id === 'A'), false)
+	assert.ok(harness.calls.deletedChats.filter((id) => id === 'A').length >= 2)
+})

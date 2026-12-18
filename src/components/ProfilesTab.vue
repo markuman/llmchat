@@ -264,14 +264,12 @@
 				feature or sends a megabyte of base64 to something that reads
 				it as gibberish. So the user says.
 			-->
-			<template v-if="form.enabled_tools.includes('nc_read')">
-				<NcCheckboxRadioSwitch v-model="form.vision" type="switch">
-					{{ t('llmchat', 'Model can see images') }}
-				</NcCheckboxRadioSwitch>
-				<p class="form__hint">
-					{{ visionHint }}
-				</p>
-			</template>
+			<NcCheckboxRadioSwitch v-model="form.vision" type="switch">
+				{{ t('llmchat', 'Model can see images') }}
+			</NcCheckboxRadioSwitch>
+			<p class="form__hint">
+				{{ visionHint }}
+			</p>
 
 			<template v-if="form.enabled_tools.length > 0">
 				<NcCheckboxRadioSwitch v-model="form.tool_approval" type="switch">
@@ -500,7 +498,7 @@ export default {
 				return this.t('llmchat', 'Off: the model can read text files and extract PDF text, but images are not offered to it at all.')
 			}
 
-			return this.t('llmchat', 'Only for models that actually understand images (GPT-4o, Claude, Gemini, LLaVA, Qwen-VL and the like). Adds reading images and rendering a PDF page as one. One image per answer, up to 10 MB.')
+			return this.t('llmchat', 'Only for models that actually understand images (GPT-4o, Claude, Gemini, LLaVA, Qwen-VL and the like). Enables direct image attachments and PDF page rendering. Up to five direct attachments per message; tool results keep their own one-image limit.')
 		},
 
 		toolRoundsPlaceholder() {

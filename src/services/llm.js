@@ -6,6 +6,7 @@
  */
 
 import { t } from '@nextcloud/l10n'
+import { attachmentsForMessage, recentUserTurnIds } from './attachmentContent.js'
 
 export const ERR_CSP = 'csp'
 export const ERR_CORS = 'cors'
@@ -31,6 +32,7 @@ function stripTrailingSlash(url) {
 /**
  * Ollama's native API lives at the root, its OpenAI-compatible shim at /v1.
  * Users type either, so both have to be tolerated.
+ *
  */
 function rootOf(baseUrl) {
 	return stripTrailingSlash(baseUrl).replace(/\/v1$/, '')
@@ -78,6 +80,7 @@ function headers(connection) {
  * at the JS level between CSP and CORS — the console tells them apart, we
  * cannot, so the message covers both with the CSP fix first because that is
  * the one we caused.
+ *
  */
 function classifyNetworkError(error, connection) {
 	if (error.name === 'AbortError') {
@@ -257,6 +260,7 @@ function buildPayload({ connection, profile, messages, stream, tools }) {
  * split mid-JSON or mid-character. Some backends fragment even the name, so
  * everything string-ish is appended, never assigned. Ollama happens to send
  * calls atomically — this handles that as the trivial case.
+ *
  */
 function accumulateToolCalls(target, deltas) {
 	for (const delta of deltas) {
@@ -537,9 +541,9 @@ export function stripThink(text) {
 }
 
 /**
- * Characters of one message. Multimodal content is an array of blocks; only
- * the text ones are countable, an image is worth whatever the provider says
- * it is worth and no local rule of thumb gets close.
+ * Characters of one message. Multimodal tool content is an array of blocks;
+ * only its text blocks are countable here. Direct attachments are estimated
+ * separately from their local records below.
  *
  * @param {object} message chat message
  * @return {number} characters
@@ -560,12 +564,46 @@ function contentChars(message) {
 /**
  * Rough token estimate for the status bar. ~4 characters per token is close
  * enough for a hint and costs nothing; a real tokenizer is not worth 300 kB.
+ * Images use the requested w*h/750 rule and follow the same two-turn aging as
+ * the outgoing history, so the number does not count pixels no longer sent.
  *
  * @param {Array} messages chat messages
+ * @param {Array} attachments local attachment records
+ * @param {boolean} vision whether the active profile can see images
  * @return {number} estimated tokens
  */
-export function estimateTokens(messages) {
-	const chars = messages.reduce((sum, m) => sum + contentChars(m), 0)
+export function estimateTokens(messages, attachments = [], vision = true) {
+	let chars = messages.reduce((sum, message) => sum + contentChars(message), 0)
+	let imageTokens = 0
+	const recent = recentUserTurnIds(messages)
 
-	return Math.ceil(chars / 4) + messages.length * 4
+	for (const message of messages) {
+		for (const attachment of attachmentsForMessage(message, attachments)) {
+			if (attachment.kind === 'text') {
+				chars += (attachment.text ?? '').length + attachment.name.length + 16
+				continue
+			}
+			if (attachment.kind === 'pdf' && attachment.text?.trim()) {
+				// Hybrid PDFs keep their text and can additionally carry scans.
+				chars += attachment.text.length + attachment.name.length + 16
+			}
+
+			const images = attachment.kind === 'image' ? [attachment] : (attachment.scans ?? [])
+			if (images.length === 0) {
+				if (attachment.kind === 'pdf' && !attachment.text?.trim()) {
+					chars += attachment.name.length + 80
+				}
+				continue
+			}
+			if (!vision || !recent.has(message.id)) {
+				chars += attachment.name.length + 80
+				continue
+			}
+			for (const image of images) {
+				imageTokens += Math.ceil((image.w ?? 0) * (image.h ?? 0) / 750)
+			}
+		}
+	}
+
+	return Math.ceil(chars / 4) + imageTokens + messages.length * 4
 }

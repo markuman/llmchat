@@ -5,6 +5,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+## 3.2.0 – 2026-12-18
+
+### Added
+- **Direct attachments.** Up to five images, PDFs and text/code files per message can be picked,
+  pasted or dropped into the composer. They are prepared immediately, shown as removable chips and
+  stored as Blobs in IndexedDB; only the browser → LLM request carries their bytes. JPEG/WebP images
+  are always re-encoded to strip EXIF/GPS metadata. Image pixels are sent for the last two user turns,
+  while text and extracted PDF text remain in the history.
+- **Attachment archives.** Archiving a chat with attachments uses multipart upload and writes the
+  Markdown file beside a `<slug>.attachments/` folder in Nextcloud. Images, PDFs and text files keep
+  their relative links; uploads are validated and incomplete archives are rolled back.
+
+### Fixed
+- Chat operations keep their captured chat, profile, connection and history during IndexedDB writes;
+  chat transitions and manual stops cannot start a competing completion. Deleting an unrelated chat
+  no longer cancels the active load, and late title/archive writes cannot resurrect deleted chats.
+- Hybrid PDFs retain text and scan pages, with explicit truncation and missing-page notices. Direct
+  uploads and archive storage share the same 10 MiB per-file limit.
+- IndexedDB upgrades recover from blocked/version-change connections, and mixed text/file paste and
+  drop input no longer swallows ordinary text.
+
 ## 3.1.0 – 2026-11-16
 
 ### Changed

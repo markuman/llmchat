@@ -74,12 +74,22 @@
 				ref="editor"
 				v-model="draft"
 				class="message__editor"
+				:disabled="editSaving"
 				rows="4" />
+			<AttachmentChips
+				v-if="editAttachmentIds.length"
+				:items="editAttachments"
+				removable
+				:disabled="editSaving"
+				@remove="removeEditAttachment" />
 			<div class="message__edit-actions">
-				<NcButton variant="primary" @click="submitEdit">
+				<NcButton
+					variant="primary"
+					:disabled="editSaving || (draft.trim() === '' && editAttachmentIds.length === 0)"
+					@click="submitEdit">
 					{{ t('llmchat', 'Send from here') }}
 				</NcButton>
-				<NcButton @click="editing = false">
+				<NcButton :disabled="editSaving" @click="editing = false">
 					{{ t('llmchat', 'Cancel') }}
 				</NcButton>
 			</div>
@@ -103,6 +113,8 @@
 				<summary>{{ t('llmchat', 'Reasoning') }}</summary>
 				<pre>{{ message.reasoning }}</pre>
 			</details>
+
+			<AttachmentChips :items="messageAttachments" class="message__attachments" />
 
 			<div v-if="message.pending && !message.content" class="message__typing">
 				<span /><span /><span />
@@ -176,6 +188,7 @@ import Refresh from 'vue-material-design-icons/Refresh.vue'
 import Robot from 'vue-material-design-icons/Robot.vue'
 import Sync from 'vue-material-design-icons/Sync.vue'
 import Undo from 'vue-material-design-icons/Undo.vue'
+import AttachmentChips from './AttachmentChips.vue'
 import { renderMarkdown, renderPlain } from '../services/markdown.js'
 import { countOps, parseMemoryCommand } from '../services/memory.js'
 import { filesAppUrl } from '../services/nextcloud.js'
@@ -188,6 +201,7 @@ export default {
 
 	components: {
 		AlertCircleOutline,
+		AttachmentChips,
 		Brain,
 		ContentCopy,
 		NcActionButton,
@@ -226,13 +240,23 @@ export default {
 	data() {
 		return {
 			editing: false,
+			editSaving: false,
 			draft: '',
+			editAttachmentIds: [],
 		}
 	},
 
 	computed: {
 		isUser() {
 			return this.message.role === 'user'
+		},
+
+		messageAttachments() {
+			return this.attachmentsById(this.message.attachments ?? [])
+		},
+
+		editAttachments() {
+			return this.attachmentsById(this.editAttachmentIds)
 		},
 
 		isLast() {
@@ -338,6 +362,11 @@ export default {
 	},
 
 	methods: {
+		attachmentsById(ids) {
+			const byId = new Map(this.chat.attachments.map((attachment) => [attachment.id, attachment]))
+			return ids.map((id) => byId.get(id)).filter(Boolean)
+		},
+
 		async copy() {
 			try {
 				await navigator.clipboard.writeText(this.message.content)
@@ -348,17 +377,37 @@ export default {
 
 		startEdit() {
 			this.draft = this.message.content
+			this.editAttachmentIds = [...(this.message.attachments ?? [])]
+			this.editSaving = false
 			this.editing = true
 			this.$nextTick(() => this.$refs.editor?.focus())
 		},
 
-		submitEdit() {
-			const content = this.draft.trim()
-			this.editing = false
+		removeEditAttachment(id) {
+			this.editAttachmentIds = this.editAttachmentIds.filter((attachmentId) => attachmentId !== id)
+		},
 
-			if (content && content !== this.message.content) {
-				this.$emit('edit', { id: this.message.id, content })
+		submitEdit() {
+			if (this.editSaving) {
+				return
 			}
+			const content = this.draft.trim()
+			const attachmentIds = [...this.editAttachmentIds]
+			const originalIds = this.message.attachments ?? []
+			const attachmentsChanged = attachmentIds.length !== originalIds.length
+				|| attachmentIds.some((id, index) => id !== originalIds[index])
+			if ((content === '' && attachmentIds.length === 0)
+				|| (content === this.message.content && !attachmentsChanged)) {
+				return
+			}
+
+			this.editSaving = true
+			this.$emit('edit', { id: this.message.id, content, attachmentIds }, (stored) => {
+				this.editSaving = false
+				if (stored) {
+					this.editing = false
+				}
+			})
 		},
 	},
 }
@@ -416,6 +465,10 @@ export default {
 .message:hover .message__actions,
 .message__actions:focus-within {
 	opacity: 1;
+}
+
+.message__attachments {
+	margin-bottom: 8px;
 }
 
 .message__reasoning,
