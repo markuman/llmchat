@@ -1,8 +1,7 @@
-# Files that must not end up in apps/llmchat/ on the server.
+# Rsync exclude/include rules for files that must not end up in apps/llmchat/.
 # Used via: rsync --exclude-from=.deployignore
-#
-# The built artefacts in js/ and css/ MUST be transferred — nothing is
-# built on the server.
+# Rules use the first match. The built artefacts in js/, css/ and assets/vm/
+# MUST be transferred — nothing is built on the server.
 
 # dependencies and sources — build inputs, useless at runtime
 node_modules/
@@ -47,11 +46,69 @@ build/
 build-release.sh
 Makefile
 .cache/
+dist/
+.worktrees/
+tools/vm/
+vm.md
+*.tgz
+
+# Executable frontend output lives in js/. Keep only the content-addressed VM
+# tree below assets/vm/; old workers and other root assets are stale output.
++ assets/vm/
+assets/*
 
 # repo noise
 # CHANGELOG.md stays: the app store parses it out of the release archive.
+.git
 .git/
 .github/
 .gitignore
 .deployignore
 nextcloud-llm-app-spec.md
+
+# secrets — basename rules at any depth. These includes must precede the
+# corresponding excludes; broader directory exclusions above still win.
++ .env.example
++ .env.sample
++ .env.template
++ .env.dist
++ id_rsa.pub
++ id_dsa.pub
++ id_ecdsa.pub
++ id_ed25519.pub
+.env
+.env.*
+.npmrc
+.netrc
+.htpasswd
+.pgpass
+id_rsa
+id_rsa.*
+id_dsa
+id_dsa.*
+id_ecdsa
+id_ecdsa.*
+id_ed25519
+id_ed25519.*
+*.key
+*.pem
+*.p12
+*.pfx
+*credentials
+*credentials.json
+*credentials.yaml
+*credentials.yml
+*credentials.ini
+*credentials.xml
+*credentials.conf
+*credentials.config
+*secrets
+*secrets.json
+*secrets.yaml
+*secrets.yml
+*secret
+*secret.json
+*secret.yaml
+*secret.yml
+*service-account.json
+*service_account.json

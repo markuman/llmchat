@@ -55,6 +55,10 @@ function resetHarness() {
 		rewrites: [],
 		titles: [],
 		archives: [],
+		vmAborts: [],
+		vmPreparations: [],
+		vmAdapters: [],
+		toolDefinitions: [],
 	}
 	harness.gates = {
 		send: null,
@@ -78,6 +82,26 @@ function resetHarness() {
 	harness.memoryStore = {
 		snapshotFor: async () => {
 			throw new Error('unexpected memory snapshot')
+		},
+	}
+	harness.vmAllowed = false
+	harness.vmBridge = false
+	harness.vmAdapter = null
+	harness.vmStore = {
+		prepareForProfile: async (profile, options) => {
+			harness.calls.vmPreparations.push({ profile, options })
+			return harness.vmAllowed
+		},
+		createModelAdapter: (options) => {
+			harness.calls.vmAdapters.push(options)
+			if (!harness.vmAdapter) {
+				throw new Error('unexpected VM adapter')
+			}
+			return harness.vmAdapter
+		},
+		canBridge: () => harness.vmBridge,
+		abortOperation: (chatId, operationId) => {
+			harness.calls.vmAborts.push({ chatId, operationId })
 		},
 	}
 }
@@ -218,7 +242,14 @@ Object.assign(harness.handlers, {
 	archiveSlug: () => 'archive-slug',
 	alwaysNeedsApproval: () => false,
 	needsApproval: () => false,
-	toolDefinitionsFor: () => [],
+	confirmToolCall: () => {},
+	prepareToolCall: async () => {
+		throw new Error('unexpected tool preparation')
+	},
+	toolDefinitionsFor: (enabled, options) => {
+		harness.calls.toolDefinitions.push({ enabled: [...enabled], options })
+		return []
+	},
 	executeTool: async () => {
 		throw new Error('unexpected tool execution')
 	},
@@ -257,8 +288,9 @@ const stubSources = {
 	'../services/llm.js': handlerModule(['estimateTokens', 'generateTitle', 'splitThink', 'streamCompletion']),
 	'../services/mcp.js': `${handlerModule(['describeFunction', 'definitionsFor', 'invalidate'])}\nexport const MCP_OAUTH_CHANNEL = 'test-mcp-oauth'`,
 	'../services/memory.js': handlerModule(['messageText', 'parseMemoryCommand']),
-	'../services/tools.js': handlerModule(['alwaysNeedsApproval', 'executeTool', 'needsApproval', 'toolDefinitionsFor']),
+	'../services/tools.js': handlerModule(['alwaysNeedsApproval', 'confirmToolCall', 'executeTool', 'needsApproval', 'prepareToolCall', 'toolDefinitionsFor']),
 	'./memory.js': `export function useMemoryStore() { return ${STATE}.memoryStore }`,
+	'./vm.js': `export function useVmStore() { return ${STATE}.vmStore }`,
 }
 
 registerHooks({
@@ -655,4 +687,44 @@ test('a chat write already in flight is cleaned up after a concurrent delete', a
 	assert.equal(store.chats.some((chat) => chat.id === 'A'), false)
 	assert.equal(harness.persisted.chats.some((chat) => chat.id === 'A'), false)
 	assert.ok(harness.calls.deletedChats.filter((id) => id === 'A').length >= 2)
+})
+
+test('agent loop forwards operation flag and frozen context to the VM store', async () => {
+	const { store, config } = setupStore()
+	config.profiles[0].enabled_tools = ['linux_vm', 'nc_vm_bridge']
+	harness.vmAllowed = true
+	harness.vmBridge = true
+	harness.vmAdapter = { prepare: async () => {}, execute: async () => {} }
+	const context = store.beginOperation()
+	const placeholder = {
+		id: 'pending-answer',
+		chat_id: 'A',
+		role: 'assistant',
+		content: '',
+		reasoning: '',
+		pending: true,
+	}
+	context.messages.push(placeholder)
+
+	try {
+		await store.runAgentLoop({ context, history: [], placeholder, signal: context.signal })
+	} finally {
+		store.finishOperation(context)
+	}
+
+	assert.equal(harness.calls.vmPreparations.length, 1)
+	const preparation = harness.calls.vmPreparations[0]
+	assert.equal(preparation.profile.id, 'profile-a')
+	assert.equal(preparation.options.operation, true)
+	assert.equal(preparation.options.signal, context.signal)
+	assert.equal(harness.calls.vmAdapters.length, 1)
+	const adapter = harness.calls.vmAdapters[0]
+	assert.equal(adapter.profile.id, 'profile-a')
+	assert.equal(adapter.chatId, 'A')
+	assert.equal(adapter.operationId, context.id)
+	assert.equal(adapter.profileId, 'profile-a')
+	assert.equal(adapter.signal, context.signal)
+	assert.equal(harness.calls.toolDefinitions.length, 1)
+	assert.equal(harness.calls.toolDefinitions[0].options.vm, true)
+	assert.equal(harness.calls.toolDefinitions[0].options.vmBridge, true)
 })

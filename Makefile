@@ -1,9 +1,9 @@
 # Container based build for the llmchat Nextcloud app.
 #
-# Nothing is built on the server and nothing needs to be installed locally
-# except podman: node and php run in throwaway containers, the artefacts land
-# in js/ and css/ inside the project directory (both are in .gitignore) so a
-# plain rsync can deploy them afterwards.
+# Nothing is built on the server. Node and PHP run in throwaway containers;
+# the reproducible VM recipe documents its additional host toolchain in
+# tools/vm/README.md. Artefacts land in js/, css/ and assets/vm/ (all ignored)
+# so a plain rsync can deploy them afterwards.
 #
 # `make` on its own prints the target list — see the help target at the bottom,
 # which reads the `##` comments off the target lines so it cannot go stale.
@@ -22,8 +22,11 @@ VERSION     := $(shell sed -n 's:.*<version>\(.*\)</version>.*:\1:p' appinfo/inf
 # A separate arm target would be a second thing to keep in sync for no gain.
 # What does bite on a Pi is building in the container and then running npm on
 # the host: see check-native.
-NODE_IMAGE  := docker.io/library/node:24-alpine
+NODE_IMAGE  := docker.io/library/node:24.20.0-alpine@sha256:e67514e5d0f6c46656005e1b693b2ec9d52e80b641307de684d4a015ba7a4eaf
 PHP_IMAGE   := docker.io/library/php:8.4-cli-alpine
+VM_SDK_VERSION := 0.3.0-261213-6a1d57d
+VM_MANIFEST := assets/vm/manifest.json
+VM_SDK      := assets/vm/unkernel-sdk-$(VM_SDK_VERSION).tgz
 # psalm/phar 5.x refuses to start on 8.4, see the psalm target
 PHP_PSALM_IMAGE := docker.io/library/php:8.3-cli-alpine
 
@@ -66,7 +69,7 @@ NATIVE_PROBE = $(PODMAN) run --rm --userns=keep-id \
 	-v "$(CURDIR)":/app:z -w /app -e HOME=/cache \
 	$(NODE_IMAGE) node -e 'import("rollup")'
 
-.PHONY: help all build test lint psalm cs-fix deps php-deps check-native release deploy clean distclean shell shell-php version
+.PHONY: help all build test lint psalm cs-fix deps php-deps check-native vm-assets release deploy clean distclean shell shell-php version
 .DEFAULT_GOAL := help
 
 # ---------------------------------------------------------------- build ----
@@ -80,6 +83,32 @@ $(MAIN_BUNDLE): node_modules $(shell find src -type f 2>/dev/null) vite.config.j
 	$(RUN_NODE) npm run build
 	@echo "==> assets ready: js/ $$(du -sh js | cut -f1), css/ $$(du -sh css | cut -f1)"
 
+vm-assets: ## verify or reproducibly rebuild the pinned VM SDK/kernel/image
+	@set -e; \
+	rebuild=0; \
+	if [ ! -f "$(VM_MANIFEST)" ]; then rebuild=1; fi; \
+	if [ "$$rebuild" -eq 0 ] && [ -n "$$(find tools/vm -type f -newer "$(VM_MANIFEST)" -print -quit)" ]; then rebuild=1; fi; \
+	if [ "$$rebuild" -eq 0 ] && ! python3 tools/vm/manifest.py --verify "$(VM_MANIFEST)" >/dev/null; then rebuild=1; fi; \
+	if [ "$$rebuild" -eq 1 ]; then \
+		previous="$${PREVIOUS_MANIFEST:-}"; \
+		if [ -f "$(VM_MANIFEST)" ]; then \
+			mkdir -p "$(CACHE_DIR)"; \
+			previous="$(CACHE_DIR)/vm-previous-manifest.json"; \
+			cp "$(VM_MANIFEST)" "$$previous"; \
+		fi; \
+		if [ -z "$$previous" ] && [ "$${VM_ALLOW_INITIAL_R4:-0}" != 1 ]; then \
+			echo "initial VM build requires VM_ALLOW_INITIAL_R4=1; updates require PREVIOUS_MANIFEST" >&2; \
+			exit 1; \
+		fi; \
+		rm -rf assets/vm; \
+		if [ -n "$$previous" ]; then \
+			PREVIOUS_MANIFEST="$$previous" VM_CLEAN=1 VM_WORK_DIR="$(CACHE_DIR)/vm-work" tools/vm/build.sh assets/vm; \
+		else \
+			VM_ALLOW_INITIAL_R4=1 VM_CLEAN=1 VM_WORK_DIR="$(CACHE_DIR)/vm-work" tools/vm/build.sh assets/vm; \
+		fi; \
+	fi
+	@test -f "$(VM_SDK)"
+
 # Repairs node_modules when its native packages are for the wrong platform.
 # Silent when everything is fine, which is the normal case.
 check-native: node_modules ## verify the native rollup/esbuild binaries match the container
@@ -87,7 +116,8 @@ check-native: node_modules ## verify the native rollup/esbuild binaries match th
 		echo "==> native modules do not match $(NODE_IMAGE) — reinstalling"; \
 		echo "    (an npm run outside the container swapped them for the host's)"; \
 		rm -rf node_modules; \
-		$(MAKE) --no-print-directory node_modules; \
+		$(RUN_NODE) npm ci --allow-remote=all --no-audit --no-fund || { echo "npm ci failed during native repair" >&2; exit 1; }; \
+		touch node_modules; \
 		$(NATIVE_PROBE) >/dev/null 2>&1 || { \
 			echo "still broken after npm ci — that is not the platform mismatch" >&2; \
 			exit 1; \
@@ -96,16 +126,18 @@ check-native: node_modules ## verify the native rollup/esbuild binaries match th
 
 # ----------------------------------------------------------------- test ----
 
-test: lint ## eslint + php -l + php-cs-fixer + js/php tests
+test: lint ## eslint + php -l + php-cs-fixer + js/php/native VM tests
 	$(RUN_NODE) npm test
-	$(RUN_PHP) php tests/ArchiveServiceTest.php
+	$(RUN_PHP) sh -ec 'for test in tests/ArchiveServiceTest.php tests/Vm*Test.php; do php "$$test"; done'
+	@mkdir -p "$(CACHE_DIR)/tmp"
+	TMPDIR="$(CACHE_DIR)/tmp" tools/vm/test.sh
 
 lint: node_modules vendor
 	@$(MAKE) --no-print-directory check-native
 	@echo "==> eslint"
 	$(RUN_NODE) npm run lint
 	@echo "==> php -l"
-	$(RUN_PHP) sh -c 'find lib -name "*.php" -print0 | xargs -0 -n1 php -l > /dev/null'
+	$(RUN_PHP) sh -c 'find lib tests -name "*.php" -print0 | xargs -0 -n1 php -l > /dev/null'
 	@echo "==> php-cs-fixer"
 	$(RUN_PHP) php /cache/composer.phar run cs:check
 
@@ -121,11 +153,11 @@ cs-fix: vendor ## rewrite lib/ with php-cs-fixer
 
 # -------------------------------------------------------------- shipping ----
 
-release: build ## signed app store tarball in build/
+release: ## test, clean-build VM/frontend assets and create a signed tarball
 	./build-release.sh
 
 # Same exclusion list as the tarball, so the two cannot drift apart.
-deploy: build ## rsync to DEPLOY_TARGET=user@host:/…/apps/llmchat/
+deploy: vm-assets build ## rsync to DEPLOY_TARGET=user@host:/…/apps/llmchat/
 	@test -n "$(DEPLOY_TARGET)" || { echo "set DEPLOY_TARGET=user@host:/path/to/apps/$(APP_ID)/" >&2; exit 1; }
 	rsync -a --delete --exclude-from=.deployignore ./ "$(DEPLOY_TARGET)"
 
@@ -133,8 +165,8 @@ deploy: build ## rsync to DEPLOY_TARGET=user@host:/…/apps/llmchat/
 
 deps: node_modules ## npm ci in a container
 
-node_modules: package-lock.json | $(CACHE_DIR)
-	$(RUN_NODE) npm ci --no-audit --no-fund
+node_modules: package.json package-lock.json | $(CACHE_DIR)
+	$(RUN_NODE) npm ci --allow-remote=all --no-audit --no-fund
 	@touch node_modules
 
 php-deps: vendor ## composer install in a container
@@ -165,8 +197,8 @@ shell-php: | $(CACHE_DIR) ## interactive shell in the php container
 version: ## print app id and version from appinfo/info.xml
 	@echo "$(APP_ID) $(VERSION)"
 
-clean: ## remove js/, css/ and build/
-	rm -rf js css build
+clean: ## remove all generated frontend/VM assets and release output
+	rm -rf js css build dist assets
 
 distclean: clean ## also drop node_modules, vendor and the container caches
 	rm -rf node_modules vendor "$(CACHE_DIR)"

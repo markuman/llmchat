@@ -1,10 +1,10 @@
 <template>
-	<!-- Spec §4.2, extended by issues #2, #11 and 3.0.0: one modal, five tabs. -->
+	<!-- One settings modal; the VM has its own storage/network tab. -->
 	<NcModal
 		size="large"
 		:name="t('llmchat', 'Settings')"
 		@close="$emit('close')">
-		<div class="manager">
+		<div class="manager" :data-vm-ui="tab === 'vm' ? 'true' : null">
 			<h2 class="manager__title">
 				{{ t('llmchat', 'Settings') }}
 			</h2>
@@ -25,11 +25,19 @@
 					{{ t('llmchat', 'Reload now') }}
 				</NcButton>
 			</NcNoteCard>
+			<NcNoteCard v-if="config.vmReloadRequired" type="warning">
+				{{ t('llmchat', 'The WISP origin changed. Reload the page so the content security policy allows the new origin.') }}
+				<NcButton variant="primary" @click="reload">
+					{{ t('llmchat', 'Reload now') }}
+				</NcButton>
+			</NcNoteCard>
 
 			<GeneralTab v-if="tab === 'general'" />
 			<ConnectionsTab v-else-if="tab === 'connections'" />
 			<MemoryTab v-else-if="tab === 'memory'" />
 			<McpTab v-else-if="tab === 'mcp'" />
+			<ProfilesTab v-else-if="tab === 'profiles'" />
+			<VmTab v-else-if="tab === 'vm'" />
 			<ProfilesTab v-else />
 
 			<!--
@@ -67,6 +75,7 @@ import GeneralTab from './GeneralTab.vue'
 import McpTab from './McpTab.vue'
 import MemoryTab from './MemoryTab.vue'
 import ProfilesTab from './ProfilesTab.vue'
+import VmTab from './VmTab.vue'
 import { APP_REPO_URL, useConfigStore } from '../store/config.js'
 
 export default {
@@ -82,10 +91,11 @@ export default {
 		NcNoteCard,
 		OpenInNew,
 		ProfilesTab,
+		VmTab,
 	},
 
 	props: {
-		/** Which tab to land on — 'general', 'connections', 'memory', 'profiles' or 'mcp'. */
+		/** Which tab to land on — 'general', 'connections', 'memory', 'profiles', 'mcp' or 'vm'. */
 		initialTab: {
 			type: String,
 			default: null,
@@ -113,6 +123,7 @@ export default {
 				{ id: 'memory', label: this.t('llmchat', 'Memory') },
 				{ id: 'profiles', label: this.t('llmchat', 'Profiles') },
 				{ id: 'mcp', label: this.t('llmchat', 'MCP servers') },
+				{ id: 'vm', label: this.t('llmchat', 'Linux VM') },
 			]
 		},
 	},

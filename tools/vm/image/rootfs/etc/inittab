@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+# busybox init: erst die persistent-disk prüfen, danach konsole und host-sessions starten.
+
+::sysinit:/usr/lib/kw/rc
+::sysinit:/usr/local/sbin/llmchat-vm-init
+::sysinit:/usr/lib/kw/welcome
+::sysinit:/usr/lib/kw/net
+::sysinit:/etc/kw-binfmt.sh
+hvc0::respawn:/usr/bin/kwbox tty login
+::respawn:/usr/bin/kwbox tty serve
+::ctrlaltdel:/sbin/reboot
+::shutdown:/usr/lib/kw/shutdown

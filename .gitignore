@@ -8,7 +8,13 @@
 /.php-cs-fixer.cache
 /psalm-cache
 /.stylelintcache
+/dist
+/assets
+/.worktrees
 *.log
+__pycache__/
+*.pyc
 
-# design document, not part of the app
+# design documents and local worktrees, not part of the app
 nextcloud-llm-app-spec.md
+vm.md

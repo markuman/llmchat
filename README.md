@@ -585,6 +585,7 @@ server creates the empty file once when you save a memory; that is the only time
 | **Active chats and direct attachments** | **your browser (IndexedDB), attachments as Blobs** | the server has no business seeing them |
 | Archived chats | your Nextcloud files, as Markdown plus an optional `.attachments/` folder | search, versioning, sharing, sync for free |
 | Memory | your Nextcloud files, as Markdown | readable, editable, versioned – written by your browser via WebDAV, never by this app's server code |
+| **Optional Linux VM disk and snapshots** | **this browser profile (OPFS and a separate IndexedDB), keyed by origin + Nextcloud uid** | shared by VM-authorized chats in this browser only; never synced to another device |
 
 > **Chat history is per browser, per device.** A different machine means a different history.
 > That's the deliberate consequence of not storing conversations server-side — and exactly why
@@ -606,6 +607,36 @@ When a chat has direct attachments, the slug gets a unique suffix and the Markdo
 images render in Nextcloud Text and PDFs/text files remain ordinary downloads. Deleting a chat or
 message locally also deletes its IndexedDB attachments; archiving is the only operation that copies
 those bytes to Nextcloud.
+
+---
+
+## 🐧 Optional Linux VM (release 4)
+
+The VM is **off by default**. Enable it in **Settings → Linux VM**, then grant `linux_vm`
+(and optionally `nc_vm_bridge`) to a profile. Every `vm_exec`, `vm_bash`, import and export
+requires its own approval, even when ordinary tool approval is disabled. The approved command
+or transfer is shown in full before anything executes.
+
+* The workspace is local to this browser storage context for the logged-in Nextcloud user.
+  All VM-authorized chats there share it; another browser profile or device gets an independent
+  VM, not a replica. Deleting chats does not delete the VM disk or snapshots.
+* The guest contains real `python3`, `bash`, `jq` and `curl`. `cwd` is not a sandbox: the
+  isolation boundary is the VM, which has no host mounts or Nextcloud credentials.
+* Networking is off unless you explicitly configure a WISP URL and exact `hostname:80` or
+  `hostname:443` allowlist rules. The WISP operator can see destination names, ports and
+  unencrypted HTTP traffic; TLS remains end-to-end in the guest. This is not general internet
+  access or a content filter.
+* Snapshots can contain guest RAM, file contents, shell history and command arguments. They
+  stay in the separate local snapshot database and are deleted only through the explicit VM
+  data-deletion action. At 2048 MiB, RAM snapshots are disabled; idle stop preserves files only.
+* Browser support is feature-detected (WASM, BigInt, JSPI, memory64, OPFS and locks), not just
+  a User-Agent check. The intended matrix is Chrome/Edge 137+, Firefox 153+ and Safari 27+
+  (including iOS/iPadOS 27), with the production tarball on Nextcloud 34–36 as the release-test
+  target. Unsupported or blocked browsers leave ordinary chat unchanged.
+
+The reproducible image/SDK build and its additional host-tool requirements are documented in
+`tools/vm/README.md`. Generated assets are not committed; `make vm-assets` builds or verifies
+them, while `make build` only builds the ordinary frontend.
 
 ---
 
@@ -641,7 +672,7 @@ those bytes to Nextcloud.
 
 ## 🚫 Not in scope
 
-Audio/video/Office attachments · RAG · embeddings · MCP resources, prompts and sampling · writing to Nextcloud (except your memory file and explicit chat archives) · admin-managed shared keys · a server-side LLM
+Audio/video/Office attachments · RAG · embeddings · MCP resources, prompts and sampling · writing to Nextcloud (except your memory file, explicit chat archives and individually approved VM file exports) · admin-managed shared keys · a server-side LLM · automatic VM synchronization between devices
 proxy · image generation · TTS/STT
 
 Left out on purpose, not forgotten. The server-side proxy in particular would undo the entire

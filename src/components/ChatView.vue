@@ -131,6 +131,7 @@ export default {
 		/**
 		 * a search hit was opened: go there instead of to the bottom
 		 *
+		 * @param {string} id message id to highlight
 		 */
 		'chat.highlightId': function(id) {
 			clearTimeout(this.highlightTimer)
@@ -200,8 +201,12 @@ export default {
 		/**
 		 * Esc aborts generation (spec §5).
 		 *
+		 * @param {KeyboardEvent} event document key event
 		 */
 		onKeydown(event) {
+			if (event.target?.closest?.('[data-vm-ui]')) {
+				return
+			}
 			if (event.key === 'Escape' && this.chat.generating) {
 				event.preventDefault()
 				this.chat.abort()
@@ -212,6 +217,7 @@ export default {
 		 * Copy buttons live inside v-html output, so they cannot have Vue
 		 * listeners — one delegated handler instead.
 		 *
+		 * @param {MouseEvent} event delegated click event
 		 */
 		async onCopyClick(event) {
 			const button = event.target.closest?.('.llm-code__copy')

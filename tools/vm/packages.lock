@@ -1,0 +1,43 @@
+# repo	name	version	datei	sha256	origin	aports-commit	lizenz
+# APKINDEX-sha256: 805741d8c4a72840dbcf6eff6da92bb8db5050841beb46fdfc2816d857a73ae2
+# wunschpakete: python3 bash jq curl doas=6.8.2-r8 doas-sudo-shim=0.2.0-r0; closure: apk 3.0.9 fetch --recursive.
+main	bash	5.3.9-r1	bash-5.3.9-r1.apk	95f4f976bdf2f4ca18ff41c32916eb6d7b12a0dae12504d55d04427460d6542f	bash	1522c3193610902d8493f9790a2755c11f21f26d	GPL-3.0-or-later
+main	brotli-libs	1.2.1-r0	brotli-libs-1.2.1-r0.apk	f802b9d5a329c216f02e73607cb8f662c434767e41686367ac0afcf6d0d45d64	brotli	8313352127992a9d82e2c2024494f6c38a4dffb4	MIT
+main	busybox	1.37.0-r32	busybox-1.37.0-r32.apk	eaeb4010d202044699cf0d58dcf4359bc05091d30cc32f1697daa984a7ec1d00	busybox	b52cea3aa8201f39769a614bd1a3d422eafc8a1c	GPL-2.0-only
+main	busybox-binsh	1.37.0-r32	busybox-binsh-1.37.0-r32.apk	532756e34e7416f67a49a95823a37930657edb122b59c43f4c30488558ad52c5	busybox	b52cea3aa8201f39769a614bd1a3d422eafc8a1c	GPL-2.0-only
+main	c-ares	1.34.9-r0	c-ares-1.34.9-r0.apk	1bda7f36597a3f6d616b0c8bd25cd611299bf353ec5ee2ae102e97694885c2f1	c-ares	50f178d7a4c30ea44b54b7d4731ab58558c38b14	MIT
+main	ca-certificates-bundle	20261020-r0	ca-certificates-bundle-20261020-r0.apk	d0a573c27d337c369ad3abe3f39f09ffe67b95af23861577a8d134738375176a	ca-certificates	e78f5987166c6ffbe23f6472e2e8f040298fe2da	MPL-2.0 AND MIT
+main	curl	8.23.0-r0	curl-8.23.0-r0.apk	3748c544ab475033cb028e415858b8a671ca7d43756e0149732c860588882ced	curl	c65a7b3f6d6bc4b3c0a8a6fff759d8fd05a167ce	curl
+main	doas	6.8.2-r8	doas-6.8.2-r8.apk	7d35ce1a0a76de43f7621e2099e45bfd83e6d8cf667db657633ab1f374d05f72	doas	3a55d7eb7b4b1e865bb0742590c2090e16f25fb9	ISC
+main	doas-sudo-shim	0.2.0-r0	doas-sudo-shim-0.2.0-r0.apk	731e5a2b9e564c66c10fa98f5db2dc8f8c55ae31017ec5068744d31116691822	doas-sudo-shim	7d542baf1918b3245e8b7283ea2559064136eba8	ISC
+main	gdbm	1.26-r0	gdbm-1.26-r0.apk	bad50eb26533e2f58e014fbcd3c1744f2fdb79954af6e3c188ccd059251c7790	gdbm	1ea03990396db618edfcc8a9a0bc6b72662bac8f	GPL-3.0-or-later
+main	jq	1.8.2-r0	jq-1.8.2-r0.apk	1c146410d19ea643e81414352bc259ef9d2bf75d8c7208334614cca124a13f43	jq	2437351bfa2aecb328f0b859f4a4987476ae31c9	MIT
+main	libbz2	1.0.8-r6	libbz2-1.0.8-r6.apk	28cb76bb6d11d2a55c3061b5fcb2ab84996412a248b2c9fe52bb710d0a2a84e7	bzip2	33283848034c9885d984c8e8697c645c57324938	bzip2-1.0.6
+main	libcrypto3	3.5.10-r0	libcrypto3-3.5.10-r0.apk	98038bb712e8e3e9c89e892760c509c4ae2f48a8052d5a5d10973b69c0379ee2	openssl	cfb6d6707229d0229667025f983ba271d3c02bec	Apache-2.0
+main	libcurl	8.23.0-r0	libcurl-8.23.0-r0.apk	64ae89f6e5d318ed5209778232191806ce49644ce9e09540b7d7830a5330d127	curl	c65a7b3f6d6bc4b3c0a8a6fff759d8fd05a167ce	curl
+main	libexpat	2.11.0-r0	libexpat-2.11.0-r0.apk	cf19455af9c5c9dcd3915294d299f743553855519431bba38577b8c4a23c4373	expat	e3335f476c69ffe92817447e265ce2f18323e4ae	MIT
+main	libffi	3.8.3-r0	libffi-3.8.3-r0.apk	14553e261afcc113fef929b8bc18daa00b6e3291feec774e8503843068ebe3fd	libffi	45a0d26f95d0df04a333893536665219275ad52f	MIT
+main	libgcc	15.2.0-r5	libgcc-15.2.0-r5.apk	369aaa6e9d099a737bad6dd3e6c2fe7bb1547ca26d22b94ee0411228f709b403	gcc	423a8ad043d07f2c7546c8ec3e2b0384cda360ae	GPL-2.0-or-later AND LGPL-2.1-or-later
+main	libidn2	2.3.8-r0	libidn2-2.3.8-r0.apk	d02ffda4510652f89c5fb89cd2e7ff721afb0c74e7d75476ad60bebe7ac0ae20	libidn2	8240e09aa2fdd8f9979b2016be082273965aff0c	GPL-2.0-or-later OR LGPL-3.0-or-later
+main	libncursesw	6.6_p20260516-r0	libncursesw-6.6_p20260516-r0.apk	51a7aa4b3ec40b144d0801c0544e0a9f62e2a41d04b6067bb5e95786040741c6	ncurses	2cee8a7328d061418336ad327b512d96bcd7bc5e	X11
+main	libpanelw	6.6_p20260516-r0	libpanelw-6.6_p20260516-r0.apk	a6912c654c821db4f8a801321709205bd482b0e515b862f2d02045e21b73d97d	ncurses	2cee8a7328d061418336ad327b512d96bcd7bc5e	X11
+main	libpsl	0.21.5-r3	libpsl-0.21.5-r3.apk	b31e91371425d5f80c1db5cba2a849956b65c802add0b49de844b2ca961aa8da	libpsl	6bd45b53fb316dc01bda59f5feaf1e127eb64f22	MIT
+main	libssl3	3.5.10-r0	libssl3-3.5.10-r0.apk	48f49e5943321632c10d331fe6b27e4e5340df1573f5ee3a42fbe37b63311dc4	openssl	cfb6d6707229d0229667025f983ba271d3c02bec	Apache-2.0
+main	libstdc++	15.2.0-r5	libstdc++-15.2.0-r5.apk	2302e766d4e4926038ec166ecb85837ee884576115236ddb565e3a5fca4a11d7	gcc	423a8ad043d07f2c7546c8ec3e2b0384cda360ae	GPL-2.0-or-later AND LGPL-2.1-or-later
+main	libunistring	1.4.2-r0	libunistring-1.4.2-r0.apk	58abfcbce2459071c505771a572a79953d6043d72b643ed0d5285ca39cdaf85c	libunistring	30d9f19340385b2cd16eaf1cc6a9a8b30c4afe1c	GPL-2.0-or-later OR LGPL-3.0-or-later
+main	mpdecimal	4.0.1-r0	mpdecimal-4.0.1-r0.apk	358959600f99f58deee30ca9089c7f6f0f1bd73cc0021e321a7dbf6f735935c6	mpdecimal	c0519b85456e9b838e3142e1d233aab0b433b476	BSD-2-Clause
+main	musl	1.2.6-r3	musl-1.2.6-r3.apk	2e17864102278d9049c3a56f1bceed9e8cf287065617e579325123443daed8a5	musl	8f79d39391b46d6dbf1800fb68b8212a21d5ee2e	MIT
+main	ncurses-terminfo-base	6.6_p20260516-r0	ncurses-terminfo-base-6.6_p20260516-r0.apk	e0c546b9461bdce206a90bc720cb69aa4628b5a5b8d908c3e5084e00f28f6a9d	ncurses	2cee8a7328d061418336ad327b512d96bcd7bc5e	X11
+main	nghttp2-libs	1.70.0-r0	nghttp2-libs-1.70.0-r0.apk	7ef451f4dcdc065aa872c2f3c78b9d9bb4348caa5bcc70dee0c9e1fcf8e4c1fd	nghttp2	d5a34efc88bbe8d18737fda28125071c4aef8517	MIT
+main	oniguruma	6.9.10-r0	oniguruma-6.9.10-r0.apk	df2b17f23b16edb362db6cc4750c4e51afe91573616c2c123365b94fdec29036	oniguruma	31082e89063dfb6b02af0b38c46af803a118137a	BSD-2-Clause
+main	pyc	3.14.11-r0	pyc-3.14.11-r0.apk	595ea6cbec4f76409209d3ea2d5b79e8bdc3433c90d8c063def09baec07bb31f	python3	a236c40e8ae87b0ec49acbff9ea31bca56d76add	PSF-2.0
+main	python3	3.14.11-r0	python3-3.14.11-r0.apk	430933ea0553f69f602f227f6784f80c3656277372b09db084c6a905dd403872	python3	a236c40e8ae87b0ec49acbff9ea31bca56d76add	PSF-2.0
+main	python3-ndbm	3.14.11-r0	python3-ndbm-3.14.11-r0.apk	f9ebeb83bc4def02b624853f09919ef076084aee09f9e4e63b3a76217e3297ef	python3-extra	e9a07d28ba515294bfd373ea418218f2553f19d7	PSF-2.0
+main	python3-pyc	3.14.11-r0	python3-pyc-3.14.11-r0.apk	289e56763f7c401234e2213ac312a13dd6bac3733226acc627667575ce39e879	python3	a236c40e8ae87b0ec49acbff9ea31bca56d76add	PSF-2.0
+main	python3-pycache-pyc0	3.14.11-r0	python3-pycache-pyc0-3.14.11-r0.apk	d464278303936046ceeff9e568d37afee41e2cceb9ac52a57571f77e5ef95f56	python3	a236c40e8ae87b0ec49acbff9ea31bca56d76add	PSF-2.0
+main	readline	8.3.3-r1	readline-8.3.3-r1.apk	9f0ae0923c02b0d6aba62e9173542b65396ba3f0efefcbf087ea32f1120e7b34	readline	a854c03acdac188901fb012f7acbee70a36e8041	GPL-3.0-or-later
+main	sqlite-libs	3.54.1-r0	sqlite-libs-3.54.1-r0.apk	eca7a0df6fcb81a895c2700bc862ee24ba96610f894eee9ba1ca2601473e07e9	sqlite	ba70cf544af6e6135d2b830c157ac7fabefad956	blessing
+main	ssl_client	1.37.0-r32	ssl_client-1.37.0-r32.apk	35ae2327d35ec12592ee3e46718dbcb42cac665ec16a1b0b430c331cd4628a97	busybox	b52cea3aa8201f39769a614bd1a3d422eafc8a1c	GPL-2.0-only
+main	xz-libs	5.8.5-r0	xz-libs-5.8.5-r0.apk	1aeb4822fb375c07d32d35170993a31a1c533b270ee6f408eb0c117b65782476	xz	5504df8c8b316d71b6c1aa4eae2d6f9665326536	GPL-2.0-or-later AND 0BSD AND Public-Domain AND LGPL-2.1-or-later
+main	zlib	1.4-r0	zlib-1.4-r0.apk	d3e30d012a3445222b0b4a28f1d4d97ce67387f8b48561921111696da174f0de	zlib	bdf501c870a92a05c097857401f69c48c4810384	Zlib
+main	zstd-libs	1.6.0-r1	zstd-libs-1.6.0-r1.apk	923a9b5fffbc8272ce65b67fa7f768a9e3ea55c395b36030dc11635f29645eae	zstd	8875de0237da8c118a74218f07ab60adf722e419	BSD-3-Clause OR GPL-2.0-or-later

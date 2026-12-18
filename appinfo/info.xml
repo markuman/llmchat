@@ -44,11 +44,15 @@ Features:
   by the server. Profiles without one are incognito. `/remember` and `/forget` for the explicit cases
 * "Delete all chats" clears this browser's history in one go; archived files are not touched
 * Profile export/import as JSON (never contains secrets)
+* Optional release-4 Linux VM: a shared local workspace per Nextcloud user and browser,
+  interactive terminal, mandatory-approval exec/bash tools and individual Nextcloud file transfers.
+  The VM is disabled by default; disks and snapshots stay in this browser and are never synchronized
+  between devices. Networking is off by default and uses an explicit WISP host/port allowlist when enabled.
 
 **Note:** API keys are stored encrypted on the server but are necessarily delivered to the browser,
 since that is where the request is made. Each user only ever sees their own key.
 	]]></description>
-	<version>3.2.1</version>
+	<version>4.0.0</version>
 	<!-- SPDX identifier, required for apps targeting Nextcloud 31+ -->
 	<licence>AGPL-3.0-or-later</licence>
 	<author>Markus Bergholz</author>

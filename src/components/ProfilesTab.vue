@@ -227,6 +227,25 @@
 				{{ t('llmchat', 'Read Nextcloud — search, files and collectives, read-only') }}
 			</NcCheckboxRadioSwitch>
 
+			<NcCheckboxRadioSwitch
+				:modelValue="form.enabled_tools.includes('linux_vm')"
+				@update:modelValue="toggleTool('linux_vm', $event)">
+				{{ t('llmchat', 'Linux VM — model execution and interactive terminal, every call asks first') }}
+			</NcCheckboxRadioSwitch>
+
+			<NcCheckboxRadioSwitch
+				:modelValue="form.enabled_tools.includes('nc_vm_bridge')"
+				:disabled="!form.enabled_tools.includes('linux_vm') && !form.enabled_tools.includes('nc_vm_bridge')"
+				@update:modelValue="toggleTool('nc_vm_bridge', $event)">
+				{{ t('llmchat', 'Nextcloud ↔ VM file bridge — additional right, one confirmed file at a time') }}
+			</NcCheckboxRadioSwitch>
+			<p v-if="form.enabled_tools.includes('nc_vm_bridge') && !form.enabled_tools.includes('linux_vm')" class="form__hint">
+				{{ t('llmchat', 'The bridge right is ineffective without linux_vm.') }}
+			</p>
+			<p v-if="vmSelected" class="form__hint">
+				{{ vmPrivacyHint }}
+			</p>
+
 			<!--
 				Issue #17. Shown even with no skills yet, but disabled: a
 				checkbox that is simply absent reads as "this app has no
@@ -276,7 +295,7 @@
 					{{ t('llmchat', 'Ask before each tool call') }}
 				</NcCheckboxRadioSwitch>
 				<p class="form__hint">
-					{{ t('llmchat', 'Recommended. A fetched page can contain instructions aimed at the model, so this is where you see the resulting request before it goes out. Date/time and web search are never confirmed; MCP tools always are.') }}
+					{{ t('llmchat', 'Recommended. A fetched page can contain instructions aimed at the model, so this is where you see the resulting request before it goes out. Date/time and web search are never confirmed; MCP and all VM/bridge tools always are.') }}
 				</p>
 
 				<!--
@@ -330,6 +349,10 @@ import { cacheModels, getCachedModels } from '../services/db.js'
 import { fetchModels } from '../services/llm.js'
 import { MAX_TOOL_ROUNDS, MIN_TOOL_ROUNDS, useConfigStore } from '../store/config.js'
 
+/**
+ * @param {number|null} connectionId initially selected connection
+ * @return {object} blank profile form
+ */
 function emptyForm(connectionId = null) {
 	return {
 		id: null,
@@ -454,6 +477,28 @@ export default {
 				&& Boolean(this.form.connection_id)
 		},
 
+		vmSelected() {
+			return this.form.enabled_tools.includes('linux_vm') || this.form.enabled_tools.includes('nc_vm_bridge')
+		},
+
+		vmPrivacyHint() {
+			if (!this.vmSelected) {
+				return ''
+			}
+			const hints = [
+				this.t('llmchat', 'All VM-authorized chats of this local user context share one workspace in this browser. Another profile with VM and optional bridge rights can read files from earlier chats.'),
+				this.t('llmchat', 'stdout, stderr and model-written final answers go to the configured LLM backend.'),
+				this.t('llmchat', 'There is no automatic synchronization with other devices.'),
+			]
+			if (this.form.enabled_tools.includes('nc_vm_bridge')) {
+				hints.push(this.t('llmchat', 'The Nextcloud bridge can copy content in both directions, but only one explicitly approved file at a time; it is not a mount or sync.'))
+			}
+			if (this.config.settings.vm_network === 'allowlist') {
+				hints.push(this.t('llmchat', 'With networking enabled, the WISP operator sees target names, ports and unencrypted HTTP traffic. TLS remains end-to-end in the guest; the allowlist is not content filtering.'))
+			}
+			return hints.join(' ')
+		},
+
 		toolsHint() {
 			const tools = this.form.enabled_tools
 			if (tools.length === 0) {
@@ -464,6 +509,9 @@ export default {
 
 			// what matters is what ends up at the model, so name the most
 			// far-reaching consequence of the current selection
+			if (tools.includes('linux_vm') || tools.includes('nc_vm_bridge')) {
+				return `${base} ${this.t('llmchat', 'VM output and final answers go to the configured LLM. Every VM and bridge call requires separate approval; see the privacy notes above.')}`
+			}
 			if (tools.includes('mcp')) {
 				return `${base} ${this.t('llmchat', 'MCP tool arguments go to the external server through this Nextcloud, and its answers to the model. Each server adds its tool descriptions to every request.')}`
 			}

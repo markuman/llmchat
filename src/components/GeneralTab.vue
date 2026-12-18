@@ -200,6 +200,9 @@
 			<p class="tab__hint">
 				{{ t('llmchat', 'Clears the chat history of this browser. Chats you archived stay as files; other browsers keep their own history.') }}
 			</p>
+			<p class="tab__hint">
+				{{ t('llmchat', 'A Linux VM also consumes OPFS disk space and IndexedDB snapshots, including sensitive guest RAM. Delete all chats does not remove them. Use the Linux VM tab to inspect usage or explicitly reset the VM data.') }}
+			</p>
 		</section>
 	</div>
 </template>

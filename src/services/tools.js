@@ -39,7 +39,7 @@ import { checkSkillUrl, fetchForSkill } from './skills.js'
  * "read" are much easier for a model to aim at than one call with a mode
  * parameter.
  */
-export const TOOL_IDS = ['datetime', 'ask_user', 'web_search', 'web_fetch', 'nc_read', 'skills', 'mcp']
+export const TOOL_IDS = ['datetime', 'ask_user', 'web_search', 'web_fetch', 'nc_read', 'skills', 'mcp', 'linux_vm', 'nc_vm_bridge']
 
 /** Hard cap on how much a single `ask_user` call may ask (issue #15). */
 export const MAX_QUESTIONS = 5
@@ -63,7 +63,7 @@ export const MAX_QUESTIONS = 5
  * how much narrower that is than `web_fetch`, which takes any URL the model
  * can think of and therefore always asks.
  */
-export const APPROVAL_TOOLS = ['web_fetch', 'nc_read', 'mcp']
+export const APPROVAL_TOOLS = ['web_fetch', 'nc_read', 'mcp', 'linux_vm', 'nc_vm_bridge']
 
 /**
  * Tools that ask even when the profile switched approval off (issue #11).
@@ -73,7 +73,13 @@ export const APPROVAL_TOOLS = ['web_fetch', 'nc_read', 'mcp']
  * here is either read-only or talks to a host the user picked by hand, which
  * is what makes an "off" switch acceptable for them and not for this.
  */
-export const MANDATORY_APPROVAL_TOOLS = ['mcp']
+export const MANDATORY_APPROVAL_TOOLS = ['mcp', 'linux_vm', 'nc_vm_bridge']
+
+const VM_FUNCTIONS = new Set(['vm_exec', 'vm_bash', 'vm_import_file', 'vm_export_file'])
+const FILE_VM_FUNCTIONS = new Set(['vm_import_file', 'vm_export_file'])
+// Approved normalized requests stay outside the model-controlled call object.
+// A call can be consumed once; replaying it needs a fresh approval.
+const preparedCalls = new WeakMap()
 
 /**
  * Functions that hand actual image data to the model. Only offered when the
@@ -417,13 +423,88 @@ const DEFINITIONS = {
 			},
 		},
 	}],
+
+	linux_vm: [{
+		type: 'function',
+		function: {
+			name: 'vm_exec',
+			description: 'Execute one program directly in the shared local Linux VM, without an implicit shell. '
+				+ 'The workspace is shared by all VM-authorized chats of this browser user. cwd is not a sandbox. '
+				+ 'Every call requires explicit user approval.',
+			parameters: {
+				type: 'object',
+				additionalProperties: false,
+				properties: {
+					command: { type: 'string', maxLength: 4096 },
+					args: { type: 'array', maxItems: 64, items: { type: 'string', maxLength: 4096 } },
+					cwd: { type: 'string', maxLength: 4096, default: '/workspace' },
+					input: { type: 'string', maxLength: 65536 },
+					timeout_ms: { type: 'integer', minimum: 1, maximum: 120000, default: 30000 },
+				},
+				required: ['command'],
+			},
+		},
+	}, {
+		type: 'function',
+		function: {
+			name: 'vm_bash',
+			description: 'Execute a complete bash script in the shared local Linux VM. '
+				+ 'The workspace is shared and cwd is not a sandbox. Every call requires explicit user approval.',
+			parameters: {
+				type: 'object',
+				additionalProperties: false,
+				properties: {
+					script: { type: 'string', maxLength: 65536 },
+					cwd: { type: 'string', maxLength: 4096, default: '/workspace' },
+					timeout_ms: { type: 'integer', minimum: 1, maximum: 120000, default: 30000 },
+				},
+				required: ['script'],
+			},
+		},
+	}],
+
+	nc_vm_bridge: [{
+		type: 'function',
+		function: {
+			name: 'vm_import_file',
+			description: 'Copy exactly one Nextcloud file into the shared VM workspace after individual approval. '
+				+ 'This is not a mount or synchronization. Maximum 50 MiB; no directories or symlinks.',
+			parameters: {
+				type: 'object',
+				additionalProperties: false,
+				properties: {
+					nc_path: { type: 'string', maxLength: 4096 },
+					workspace_path: { type: 'string', maxLength: 4096 },
+					overwrite: { type: 'boolean', default: false },
+				},
+				required: ['nc_path', 'workspace_path'],
+			},
+		},
+	}, {
+		type: 'function',
+		function: {
+			name: 'vm_export_file',
+			description: 'Copy exactly one regular file from the shared VM workspace to Nextcloud after individual approval. '
+				+ 'This is not a mount or synchronization. Maximum 50 MiB; existing targets require overwrite=true and an ETag match.',
+			parameters: {
+				type: 'object',
+				additionalProperties: false,
+				properties: {
+					nc_path: { type: 'string', maxLength: 4096 },
+					workspace_path: { type: 'string', maxLength: 4096 },
+					overwrite: { type: 'boolean', default: false },
+				},
+				required: ['nc_path', 'workspace_path'],
+			},
+		},
+	}],
 }
 
 /**
  * Which tool id owns a given function name. Derived from the definitions so
  * the two can never drift apart.
  */
-const TOOL_ID_BY_FUNCTION = Object.fromEntries(Object.entries(DEFINITIONS).flatMap(([id, defs]) => defs.map((d) => [d.function.name, id])))
+export const TOOL_ID_BY_FUNCTION = Object.fromEntries(Object.entries(DEFINITIONS).flatMap(([id, defs]) => defs.map((d) => [d.function.name, id])))
 
 /**
  * Descriptions that only make sense when the image tools are on offer.
@@ -449,15 +530,22 @@ const VISION_DESCRIPTIONS = {
  * @param {boolean} [options.vision] the model can see images
  * @param {Array} [options.mcp] definitions the MCP servers listed for this
  *   turn — only used when the profile has the `mcp` tool
+ * @param {boolean} [options.vm] effective linux_vm permission after support/ownership checks
+ * @param {boolean} [options.vmBridge] effective additional nc_vm_bridge permission
  * @return {Array} OpenAI-compatible tool definitions
  */
-export function toolDefinitionsFor(enabled, { vision = false, mcp: mcpDefinitions = [] } = {}) {
+export function toolDefinitionsFor(enabled, { vision = false, mcp: mcpDefinitions = [], vm = false, vmBridge = false } = {}) {
 	if (!Array.isArray(enabled) || enabled.length === 0) {
 		return []
 	}
 
 	return TOOL_IDS
 		.filter((id) => enabled.includes(id))
+		.filter((id) => (id === 'linux_vm'
+			? vm
+			: id === 'nc_vm_bridge'
+				? vm && vmBridge && enabled.includes('linux_vm')
+				: true))
 		.flatMap((id) => (id === 'mcp' ? mcpDefinitions : DEFINITIONS[id]))
 		.filter((definition) => vision || !VISION_TOOLS.includes(definition.function.name))
 		.map((definition) => {
@@ -719,9 +807,54 @@ function clampChars(value) {
 }
 
 /**
+ * Parse and, for VM calls, normalize the exact request shown in the dialog.
+ * Bridge preparation reads metadata only; file contents and the guest stay
+ * untouched until the user approves and executeTool() runs the request.
+ */
+export async function prepareToolCall(call, options = {}) {
+	const name = call.function?.name ?? ''
+	const args = JSON.parse(call.function?.arguments || '{}')
+	if (!VM_FUNCTIONS.has(name)) {
+		preparedCalls.set(call, { name, args, vm: null, confirmed: false })
+		return { args, vm: null }
+	}
+	if (typeof options.vm?.prepare !== 'function') {
+		throw new Error('vm tool is not available')
+	}
+	const prepared = await options.vm.prepare(name, args)
+	if (!prepared || !Object.hasOwn(prepared, 'request')) {
+		throw new Error('vm adapter returned an invalid prepared request')
+	}
+	const vm = {
+		network: prepared.network ?? 'unknown',
+		queueLength: prepared.queueLength ?? 0,
+		waiting: prepared.waiting === true,
+	}
+	preparedCalls.set(call, { name, args: prepared.request, vm, confirmed: false })
+	return { args: prepared.request, vm }
+}
+
+/** Mark the prepared request as approved. Only the chat approval path calls this. */
+export function confirmToolCall(call) {
+	const prepared = preparedCalls.get(call)
+	if (prepared && VM_FUNCTIONS.has(prepared.name)) {
+		prepared.confirmed = true
+	}
+}
+
+function vmSummary(name, result) {
+	if (!FILE_VM_FUNCTIONS.has(name)) {
+		const exit = result.exit_code ?? result.signal ?? 'unknown'
+		return `${name} · ${result.cwd ?? '/workspace'} · exit ${exit} · ${result.duration_ms ?? 0} ms`
+			+ (result.truncated ? ' · truncated' : '')
+	}
+	return `${name} · ${result.direction ?? 'file transfer'} · ${result.size ?? 0} bytes · sha256 ${String(result.sha256 ?? '').slice(0, 16)}`
+}
+
+/**
  * Executes one tool call and returns the result as a string for the
- * `role: "tool"` message. Never throws: the model handles an error text
- * better than the loop handles an exception.
+ * `role: "tool"` message. Ordinary failures become error text; AbortError is
+ * rethrown so cancellation never turns into a normal tool result.
  *
  * Image results carry their data in a separate `image` field, never inside
  * `content` — the caller turns it into a proper multimodal message, and a
@@ -741,11 +874,14 @@ export async function executeTool(call, enabled = [], options = {}) {
 	// models do invent tools they were never offered; refuse rather than
 	// dispatch on a name that was not in this profile's allowlist
 	const id = toolIdOf(name)
-	if (id === null || !enabled.includes(id)) {
+	if (id === null || !enabled.includes(id) || (id === 'nc_vm_bridge' && !enabled.includes('linux_vm'))) {
 		return {
 			content: JSON.stringify({ error: `tool "${name}" is not available` }),
 			summary: `${name}: not available`,
 		}
+	}
+	if (VM_FUNCTIONS.has(name) && typeof options.vm?.execute !== 'function') {
+		return fail(name, 'vm tool is not available')
 	}
 
 	// second line of defence: these are already filtered out of the
@@ -755,9 +891,10 @@ export async function executeTool(call, enabled = [], options = {}) {
 		return fail(name, 'this model is not set up to see images')
 	}
 
+	const prepared = preparedCalls.get(call)
 	let args
 	try {
-		args = JSON.parse(call.function?.arguments || '{}')
+		args = prepared?.name === name ? prepared.args : JSON.parse(call.function?.arguments || '{}')
 	} catch {
 		return {
 			content: JSON.stringify({ error: 'invalid JSON in tool arguments' }),
@@ -765,11 +902,26 @@ export async function executeTool(call, enabled = [], options = {}) {
 		}
 	}
 
+	if (VM_FUNCTIONS.has(name) && (prepared?.name !== name || prepared.confirmed !== true)) {
+		return fail(name, 'mandatory user approval is required')
+	}
+
 	if (id === 'mcp') {
 		return executeMcp(name, args, options)
 	}
 
 	try {
+		if (VM_FUNCTIONS.has(name)) {
+			// Consume the approval before awaiting: the same call object cannot
+			// be replayed after a timeout, error or late duplicate delivery.
+			preparedCalls.delete(call)
+			const result = await options.vm.execute(name, args)
+			return {
+				content: JSON.stringify(result),
+				summary: vmSummary(name, result),
+			}
+		}
+
 		switch (name) {
 			case 'get_current_datetime': {
 				const result = getCurrentDatetime()
@@ -1096,6 +1248,9 @@ export async function executeTool(call, enabled = [], options = {}) {
 				}
 		}
 	} catch (error) {
+		if (error?.name === 'AbortError') {
+			throw error
+		}
 		const message = error?.response?.data?.message ?? error.message ?? 'unknown error'
 
 		return {

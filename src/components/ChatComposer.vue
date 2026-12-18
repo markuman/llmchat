@@ -109,6 +109,13 @@
 
 		<!-- status bar (spec §5): metadata only, the controls live in the box -->
 		<div class="composer__status">
+			<NcButton
+				v-if="config.settings.vm_enabled"
+				class="composer__vm"
+				variant="tertiary"
+				@click="vm.toggleDock(chat.activeProfile)">
+				{{ t('llmchat', 'linux-vm · {status}', { status: vm.status }) }}
+			</NcButton>
 			<span v-if="chat.activeProfile" class="composer__model">
 				{{ chat.activeProfile.model }}
 			</span>
@@ -138,6 +145,7 @@ import { parseMemoryCommand } from '../services/memory.js'
 import { quotePath, relativeToHome } from '../services/paths.js'
 import { useChatStore } from '../store/chat.js'
 import { useConfigStore } from '../store/config.js'
+import { useVmStore } from '../store/vm.js'
 
 /**
  * Very rough per-token price used only as an order-of-magnitude hint for
@@ -147,11 +155,18 @@ import { useConfigStore } from '../store/config.js'
 const ROUGH_USD_PER_1K = 0.002
 const FILE_ACCEPT = 'image/*,application/pdf,text/*,.md,.csv,.json,.jsonl,.log,.js,.mjs,.ts,.tsx,.jsx,.py,.rb,.php,.java,.c,.h,.cpp,.hpp,.cs,.go,.rs,.sh,.sql,.xml,.yml,.yaml,.toml,.vue'
 
+/**
+ * @return {string} unique id for an attachment draft
+ */
 function draftId() {
 	return globalThis.crypto?.randomUUID?.()
 		?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 }
 
+/**
+ * @param {DataTransfer} dataTransfer payload of a drag event
+ * @return {boolean} whether the payload contains files
+ */
 function hasFilePayload(dataTransfer) {
 	return Array.from(dataTransfer?.types ?? []).includes('Files')
 		|| (dataTransfer?.files?.length ?? 0) > 0
@@ -179,6 +194,7 @@ export default {
 		return {
 			chat: useChatStore(),
 			config: useConfigStore(),
+			vm: useVmStore(),
 		}
 	},
 
@@ -294,6 +310,20 @@ export default {
 		'chat.activeId': function() {
 			this.text = this.chat.takePendingPrompt()
 			this.clearFiles()
+			this.$nextTick(this.focusEnd)
+		},
+
+		'chat.pendingPrompt': async function(prompt) {
+			if (!prompt) {
+				return
+			}
+			// Files/init park a prompt while newChat() has activeId=null. Leave it
+			// for the established activeId watcher instead of stealing it early.
+			await this.$nextTick()
+			if (!this.chat.activeId || this.chat.pendingPrompt !== prompt) {
+				return
+			}
+			this.text = this.chat.takePendingPrompt()
 			this.$nextTick(this.focusEnd)
 		},
 
@@ -713,6 +743,13 @@ export default {
 	gap: 4px 12px;
 	margin-top: 4px;
 	color: var(--color-text-maxcontrast);
+	font-size: 0.78em;
+}
+
+.composer__status .composer__vm {
+	min-height: 24px;
+	height: 24px;
+	padding: 2px 6px;
 	font-size: 0.78em;
 }
 

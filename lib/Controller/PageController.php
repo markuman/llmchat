@@ -62,6 +62,22 @@ class PageController extends Controller {
 		$settings = $this->settings->get($userId);
 		$this->initialState->provideInitialState('settings', $settings);
 
+		// Generated image metadata is read-only and separate from mutable user
+		// settings. A missing or corrupt optional manifest disables VM loading,
+		// rather than preventing the whole chat page from rendering.
+		$vmManifest = [];
+		$manifestPath = dirname(__DIR__, 2) . '/assets/vm/manifest.json';
+		if (is_file($manifestPath)) {
+			$rawManifest = @file_get_contents($manifestPath);
+			if (is_string($rawManifest)) {
+				$decodedManifest = json_decode($rawManifest, true);
+				if (is_array($decodedManifest) && !array_is_list($decodedManifest)) {
+					$vmManifest = $decodedManifest;
+				}
+			}
+		}
+		$this->initialState->provideInitialState('vm_manifest', $vmManifest);
+
 		// Issue #17: metadata only, never the bodies. This is what goes into
 		// every system prompt, so it has to be here rather than fetched — and
 		// it has to stay small.
@@ -110,7 +126,8 @@ class PageController extends Controller {
 			$this->buildCsp(
 				$connections,
 				(string)$settings['searxng_url'],
-				array_keys($skillDomains)
+				array_keys($skillDomains),
+				($settings['vm_network'] ?? 'off') === 'allowlist' ? (string)($settings['vm_wisp_url'] ?? '') : ''
 			)
 		);
 
@@ -142,12 +159,18 @@ class PageController extends Controller {
 		array $connections,
 		string $searxngUrl,
 		array $skillDomains = [],
+		string $vmWispUrl = '',
 	): ContentSecurityPolicy {
 		$csp = new ContentSecurityPolicy();
+		$csp->allowEvalWasm();
+		$csp->addAllowedWorkerSrcDomain("'self'");
 
 		$urls = array_map(static fn ($c) => $c->getBaseUrl(), $connections);
 		if ($searxngUrl !== '') {
 			$urls[] = $searxngUrl;
+		}
+		if ($vmWispUrl !== '') {
+			$urls[] = $vmWispUrl;
 		}
 		foreach ($skillDomains as $domain) {
 			$urls[] = 'https://' . $domain;

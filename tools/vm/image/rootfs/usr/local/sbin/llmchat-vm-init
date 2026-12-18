@@ -1,0 +1,31 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# nach dem /data-mount ausführen; bei jeder unsicheren persistenz die vm sofort stoppen.
+# aufruf: /usr/local/sbin/llmchat-vm-init (root, aus /etc/inittab vor kwbox tty login/serve)
+
+set -euo pipefail
+
+fail() {
+    printf 'llmchat-vm-init: %s; poweroff\n' "$*" >&2
+    /run/kw-lower/bin/busybox poweroff -f || true
+    exit 1
+}
+
+[[ $(id -u) -eq 0 ]] || fail 'not root'
+[[ -d /data && ! -L /data ]] || fail '/data is not a real directory'
+mountpoint -q /data || fail '/data is not mounted'
+[[ -L /workspace && $(readlink /workspace) == /data/workspace ]] || \
+    fail '/workspace is not a symlink to /data/workspace'
+[[ ! -L /data/workspace ]] || fail '/data/workspace is a symlink'
+if [[ -e /data/workspace && ! -d /data/workspace ]]; then
+    fail '/data/workspace is not a directory'
+fi
+if [[ ! -d /data/workspace ]]; then
+    mkdir -m 700 /data/workspace || fail 'cannot create /data/workspace'
+    chown 1000:1000 /data/workspace || fail 'cannot chown /data/workspace'
+fi
+[[ $(stat -c %u:%g /data/workspace) == 1000:1000 ]] || \
+    fail '/data/workspace is not owned by 1000:1000; refusing to change it'
+# kein rekursives chown/chmod: ein realer schreibtest als uid 1000 genügt.
+su -s /bin/sh user -c 'f=$(mktemp /data/workspace/.llmchat-vm-init.XXXXXX) && rm -f "$f"' || \
+    fail 'uid 1000 cannot write /data/workspace'

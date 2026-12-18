@@ -22,12 +22,15 @@ import * as mcp from '../services/mcp.js'
 import { messageText, parseMemoryCommand } from '../services/memory.js'
 import {
 	alwaysNeedsApproval,
+	confirmToolCall,
 	executeTool,
 	needsApproval,
+	prepareToolCall,
 	toolDefinitionsFor,
 } from '../services/tools.js'
 import { useConfigStore } from './config.js'
 import { useMemoryStore } from './memory.js'
+import { useVmStore } from './vm.js'
 
 export { archiveMarkdown }
 
@@ -333,6 +336,7 @@ export const useChatStore = defineStore('chat', {
 			if (this.operationId !== context.id) {
 				return
 			}
+			useVmStore().abortOperation(context.chatId, context.id)
 			this.operationId = null
 			this.operationChatId = null
 			this.generating = false
@@ -700,6 +704,13 @@ export const useChatStore = defineStore('chat', {
 		},
 
 		abort({ invalidate = false } = {}) {
+			const operationId = this.operationId
+			const chatId = this.operationChatId
+			if (operationId !== null) {
+				// Cancel only this operation's finite VM jobs. The shared kernel,
+				// workspace and interactive pty deliberately keep running.
+				useVmStore().abortOperation(chatId, operationId)
+			}
 			// A manual stop keeps the operation id until its finally. Chat
 			// transitions invalidate immediately and detach their arrays themselves.
 			if (invalidate) {
@@ -1094,9 +1105,10 @@ export const useChatStore = defineStore('chat', {
 		 * @param {object} call the tool call
 		 * @param {object} args parsed arguments
 		 * @param {boolean} required whether the profile asks for approval
+		 * @param {object} details VM and profile/chat metadata for the dialog
 		 * @return {Promise<boolean>} true when the call may run
 		 */
-		requestApproval(call, args, required) {
+		requestApproval(call, args, required, details = {}) {
 			if (!required) {
 				return Promise.resolve(true)
 			}
@@ -1109,6 +1121,9 @@ export const useChatStore = defineStore('chat', {
 					name: call.function.name,
 					args,
 					mcp: entry ? { server: entry.server.name, url: entry.server.url, tool: entry.tool.name } : null,
+					vm: details.vm ?? null,
+					profile: details.profile ?? null,
+					chat: details.chat ?? null,
 					resolve,
 				})
 			})
@@ -1238,6 +1253,24 @@ export const useChatStore = defineStore('chat', {
 			// without the vision flag the image tools are not even offered —
 			// a text-only model would just fill its context with base64
 			const vision = profile.vision === true
+			const vmStore = useVmStore()
+			// regenerate() may already have replaced context.profile. This is
+			// therefore deliberately derived here, from the final frozen profile.
+			const vmAllowed = await vmStore.prepareForProfile(profile, { signal, operation: true })
+			let vmAdapter = null
+			if (vmAllowed) {
+				vmAdapter = vmStore.createModelAdapter({
+					profile,
+					chatId: context.chatId,
+					operationId: context.id,
+					profileId: profile.id,
+					signal,
+				})
+			}
+			const vmBridge = vmAllowed && vmStore.canBridge(profile)
+			if (signal.aborted) {
+				throw new DOMException('aborted', 'AbortError')
+			}
 
 			// Issue #11: whatever the MCP servers list right now. Loaded per
 			// turn (cached per page load in mcp.js) and fault tolerant — a
@@ -1246,7 +1279,12 @@ export const useChatStore = defineStore('chat', {
 				? await this.loadMcpTools(context, placeholder, signal)
 				: { definitions: [], instructions: [] }
 
-			let definitions = toolDefinitionsFor(enabledTools, { vision, mcp: mcpTools.definitions })
+			let definitions = toolDefinitionsFor(enabledTools, {
+				vision,
+				mcp: mcpTools.definitions,
+				vm: vmAllowed,
+				vmBridge,
+			})
 
 			// Issue #17: the skill catalogue rides along with the profile's
 			// system prompt rather than being pushed into `history`, so it
@@ -1291,6 +1329,8 @@ export const useChatStore = defineStore('chat', {
 			const toolOptions = {
 				searxngUrl: config.settings.searxng_url ?? '',
 				vision,
+				// Narrow capability only: no connection, API key or config store.
+				vm: vmAdapter,
 				// Issue #17: the hosts the *loaded page* may reach, which is
 				// exactly what went into its CSP. Read from the store rather
 				// than from the skill the model just read, so a skill edited
@@ -1359,15 +1399,34 @@ export const useChatStore = defineStore('chat', {
 					}
 
 					let outcome
-					if (await this.approveCall(call, approvalRequired)) {
-						outcome = await executeTool(call, enabledTools, toolOptions)
-					} else {
-						// the model gets a plain refusal and can carry on;
-						// aborting the whole turn would lose the answer
-						outcome = {
-							content: JSON.stringify({ error: 'the user declined this tool call' }),
-							summary: 'declined by you',
+					try {
+						if (await this.approveCall(call, approvalRequired, toolOptions, {
+							profile: { id: profile.id, name: profile.name },
+							chat: {
+								id: context.chatId,
+								title: this.chats.find((chat) => chat.id === context.chatId)?.title ?? '',
+							},
+						})) {
+							outcome = await executeTool(call, enabledTools, toolOptions)
+						} else {
+							// the model gets a plain refusal and can carry on;
+							// aborting the whole turn would lose the answer
+							outcome = {
+								content: JSON.stringify({ error: 'the user declined this tool call' }),
+								summary: 'declined by you',
+							}
 						}
+					} catch (error) {
+						if (error?.name === 'AbortError') {
+							throw error
+						}
+						outcome = {
+							content: JSON.stringify({ error: error.message ?? 'tool preparation failed' }),
+							summary: `${call.function.name} failed: ${error.message ?? 'tool preparation failed'}`,
+						}
+					}
+					if (signal.aborted) {
+						throw new DOMException('aborted', 'AbortError')
 					}
 
 					// Issue #11: a server that wants a sign-in is gone for the
@@ -1439,24 +1498,26 @@ export const useChatStore = defineStore('chat', {
 		 *
 		 * @param {object} call the tool call
 		 * @param {boolean} approvalRequired profile setting
+		 * @param {object} options narrow tool adapters
+		 * @param {object} details profile/chat metadata for the dialog
 		 * @return {Promise<boolean>} whether to run it
 		 */
-		async approveCall(call, approvalRequired) {
-			// issue #11: MCP tools ask regardless of the profile switch
+		async approveCall(call, approvalRequired, options = {}, details = {}) {
+			// MCP and every VM/bridge function ask regardless of the profile switch.
 			const mandatory = alwaysNeedsApproval(call.function.name)
 			if (!mandatory && (!approvalRequired || !needsApproval(call.function.name))) {
 				return true
 			}
 
-			let args
-			try {
-				args = JSON.parse(call.function.arguments || '{}')
-			} catch {
-				// show the raw string rather than hiding a malformed call
-				args = { arguments: call.function.arguments }
+			const prepared = await prepareToolCall(call, options)
+			const approved = await this.requestApproval(call, prepared.args, true, {
+				...details,
+				vm: prepared.vm,
+			})
+			if (approved) {
+				confirmToolCall(call)
 			}
-
-			return this.requestApproval(call, args, true)
+			return approved
 		},
 
 		/**

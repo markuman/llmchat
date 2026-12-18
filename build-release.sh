@@ -30,19 +30,58 @@ fi
 
 echo "==> ${APP_ID} ${VERSION}"
 
-# The changelog version must match info.xml, otherwise the store silently
-# imports an empty changelog.
+# Keep every release version source in sync before doing expensive builds.
+python3 - "$VERSION" <<'PY'
+import json
+import sys
+from pathlib import Path
+version = sys.argv[1]
+package = json.loads(Path('package.json').read_text())
+lock = json.loads(Path('package-lock.json').read_text())
+versions = {
+    'package.json': package.get('version'),
+    'package-lock.json': lock.get('version'),
+    'package-lock root': lock.get('packages', {}).get('', {}).get('version'),
+}
+for name, actual in versions.items():
+    if actual != version:
+        raise SystemExit(f'{name} version {actual!r} does not match {version!r}')
+PY
 if ! grep -qE "^## ${VERSION//./\\.} " CHANGELOG.md; then
 	echo "CHANGELOG.md has no '## ${VERSION}' entry" >&2
 	exit 1
 fi
+for file in LICENSE LICENSE-MIT THIRD-PARTY.md; do
+	[[ -f "$file" ]] || { echo "missing license file: $file" >&2; exit 1; }
+done
 
-# Delegated to make rather than calling npm here: it builds in the container
-# and repairs node_modules first when its native packages are for the host
-# instead of the image. `make release` has built already, so this is normally
-# a no-op that just proves the artefacts match the current sources.
+# Save migration history before clean removes assets/vm. An initial release
+# without any previous manifest needs the same explicit opt-in as make vm-assets.
+previous="${PREVIOUS_MANIFEST:-}"
+if [[ -f assets/vm/manifest.json ]]; then
+	previous="${PWD}/.cache/vm-release-previous-manifest.json"
+	mkdir -p .cache
+	cp assets/vm/manifest.json "$previous"
+elif [[ -z "$previous" && "${VM_ALLOW_INITIAL_R4:-0}" != 1 ]]; then
+	echo "initial release requires VM_ALLOW_INITIAL_R4=1; updates require PREVIOUS_MANIFEST" >&2
+	exit 1
+fi
+
+# A release is always tested and rebuilt from clean generated directories.
+# The VM recipe is intentionally separate from the quick `make build` path.
+echo "==> testing"
+make --no-print-directory test
+echo "==> cleaning generated assets"
+make --no-print-directory clean
+echo "==> building pinned VM assets"
+if [[ -n "$previous" ]]; then
+	PREVIOUS_MANIFEST="$previous" make --no-print-directory vm-assets
+else
+	make --no-print-directory vm-assets
+fi
 echo "==> building frontend"
 make --no-print-directory build >/dev/null
+python3 tools/vm/manifest.py --verify assets/vm/manifest.json
 
 rm -rf "${BUILD_DIR}"
 mkdir -p "${BUILD_DIR}/${APP_ID}"
@@ -56,25 +95,9 @@ rsync -a \
 TARBALL="${BUILD_DIR}/${APP_ID}-${VERSION}.tar.gz"
 tar -czf "${TARBALL}" -C "${BUILD_DIR}" "${APP_ID}"
 
-echo "==> verifying archive layout"
-# One listing, reused: `tar | grep -q` exits early and makes pipefail fire on
-# tar's SIGPIPE, which looks exactly like a failed check.
+echo "==> verifying archive layout, VM assets and licenses"
+python3 tools/vm/release_check.py "${TARBALL}" "${APP_ID}" "${VERSION}"
 LISTING="$(tar -tzf "${TARBALL}")"
-
-TOP_LEVEL="$(cut -d/ -f1 <<<"${LISTING}" | sort -u)"
-if [[ "${TOP_LEVEL}" != "${APP_ID}" ]]; then
-	echo "archive must contain exactly one top level folder '${APP_ID}', got: ${TOP_LEVEL}" >&2
-	exit 1
-fi
-if ! grep -qx "${APP_ID}/appinfo/info.xml" <<<"${LISTING}"; then
-	echo "appinfo/info.xml missing from archive" >&2
-	exit 1
-fi
-if grep -q '/\.git/' <<<"${LISTING}"; then
-	echo "archive contains .git — the store rejects that" >&2
-	exit 1
-fi
-
 echo "    $(du -h "${TARBALL}" | cut -f1)  $(wc -l <<<"${LISTING}") entries"
 
 if [[ "${SIGN}" -eq 1 ]]; then

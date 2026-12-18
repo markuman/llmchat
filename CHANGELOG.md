@@ -5,6 +5,32 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+## 4.0.0 – 2026-12-18
+
+### Added
+- **Release 4: local Linux VM.** An optional unkernel-based Alpine VM provides a shared
+  workspace for all VM-authorized chats of one Nextcloud user in one browser storage context,
+  an interactive xterm.js terminal, lazy boot, OPFS persistence, tab ownership and local
+  snapshots/resume. It is disabled by default and never synchronizes disks, processes or
+  terminal state between devices.
+- **Mandatory-approval VM tools.** `vm_exec` and `vm_bash` execute in the shared guest;
+  `vm_import_file` and `vm_export_file` copy exactly one approved file between Nextcloud and
+  `/workspace`, with path, size, symlink and ETag checks. Existing profiles receive no new
+  permissions automatically.
+- **Fail-closed networking and lifecycle.** Networking is off by default. An optional WISP
+  allowlist permits only exact TCP host/port pairs on 80/443. Settings validation, generation
+  checks, controlled restarts, sensitive-data deletion and 2048-MiB snapshot limitations are
+  exposed in the VM dock and settings tab.
+- **Reproducible VM release assets.** `tools/vm/` pins the SDK/kernel sync-fix commit, Alpine
+  packages, custom image, helpers, hashes, notices and corresponding source. Release builds
+  verify the actual tarball, generated SDK modules, kernel/image assets and licenses.
+
+### Security
+- VM and bridge calls always require approval, including when ordinary tool approval is off.
+  The approved normalized request is bound to a one-shot call; permissions, ownership,
+  generation and Nextcloud ETags are checked again before execution. Workers and guests receive
+  no Nextcloud credentials, connection objects or API keys.
+
 ## 3.2.1 – 2026-12-18
 
 ### Fixed

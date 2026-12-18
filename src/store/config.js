@@ -40,6 +40,82 @@ function safeState(key, fallback) {
 	}
 }
 
+export const VM_SETTING_DEFAULTS = Object.freeze({
+	vm_enabled: false,
+	vm_memory_mib: 512,
+	vm_idle_minutes: 10,
+	vm_network: 'off',
+	vm_wisp_url: '',
+	vm_network_allowlist: '',
+})
+
+const DEFAULT_SETTINGS = {
+	archive_folder: '/LLM Chats',
+	archive_target: 'files',
+	compact_mode: false,
+	markdown_rendering: true,
+	show_reasoning: true,
+	enter_sends: false,
+	default_profile_id: null,
+	searxng_url: '',
+	max_tool_rounds: MIN_TOOL_ROUNDS,
+	skills_enabled: false,
+	...VM_SETTING_DEFAULTS,
+}
+
+function validVmNetwork(settings) {
+	if (settings.vm_network === 'off') {
+		return true
+	}
+	try {
+		const wisp = new URL(settings.vm_wisp_url)
+		if (wisp.protocol !== 'wss:' || wisp.username || wisp.password || wisp.hash) {
+			return false
+		}
+		const lines = settings.vm_network_allowlist.split('\n')
+		if (lines.length === 0 || lines.length > 100) {
+			return false
+		}
+		return lines.every((line) => {
+			const match = /^([^:]+):(80|443)$/.exec(line)
+			if (!match || match[1].includes('*')) {
+				return false
+			}
+			const host = new URL(`http://${match[1]}`).hostname.toLowerCase()
+			return host === match[1].toLowerCase().replace(/\.$/, '')
+				&& !/^\d{1,3}(\.\d{1,3}){3}$/.test(host)
+				&& host.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+		})
+	} catch {
+		return false
+	}
+}
+
+/** Merge per-key defaults and fail closed on corrupt VM settings. */
+export function normalizeSettings(raw = {}) {
+	const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+	const settings = { ...DEFAULT_SETTINGS, ...source }
+	settings.vm_enabled = source.vm_enabled === true
+	settings.vm_memory_mib = [256, 512, 1024, 2048].includes(source.vm_memory_mib)
+		? source.vm_memory_mib
+		: VM_SETTING_DEFAULTS.vm_memory_mib
+	settings.vm_idle_minutes = Number.isInteger(source.vm_idle_minutes)
+		&& source.vm_idle_minutes >= 0 && source.vm_idle_minutes <= 1440
+		? source.vm_idle_minutes
+		: VM_SETTING_DEFAULTS.vm_idle_minutes
+	settings.vm_network = ['off', 'allowlist'].includes(source.vm_network)
+		? source.vm_network
+		: VM_SETTING_DEFAULTS.vm_network
+	settings.vm_wisp_url = typeof source.vm_wisp_url === 'string' ? source.vm_wisp_url : ''
+	settings.vm_network_allowlist = typeof source.vm_network_allowlist === 'string'
+		? source.vm_network_allowlist
+		: ''
+	if (!validVmNetwork(settings)) {
+		settings.vm_network = 'off'
+	}
+	return settings
+}
+
 /**
  * Issue #19: where the settings footer sends people. Not read from info.xml's
  * `<website>` — that is server-side data and would need a round trip to reach
@@ -58,18 +134,12 @@ export const useConfigStore = defineStore('config', {
 		version: safeState('version', ''),
 		connections: safeState('connections', []),
 		profiles: safeState('profiles', []),
-		settings: safeState('settings', {
-			archive_folder: '/LLM Chats',
-			archive_target: 'files',
-			compact_mode: false,
-			markdown_rendering: true,
-			show_reasoning: true,
-			enter_sends: false,
-			default_profile_id: null,
-			searxng_url: '',
-			max_tool_rounds: MIN_TOOL_ROUNDS,
-			skills_enabled: false,
-		}),
+		settings: normalizeSettings(safeState('settings', {})),
+		/** Read-only generated asset manifest; never mutable user settings. */
+		vmManifest: safeState('vm_manifest', null),
+		/** VM-only reload/restart hints; these must not block ordinary chats. */
+		vmReloadRequired: false,
+		vmRestartRequired: false,
 		/**
 		 * Skill metadata (issue #17): `{id, name, description, domains, path}`
 		 * each, never a body. Seeded from the initial state because the
@@ -107,6 +177,12 @@ export const useConfigStore = defineStore('config', {
 	getters: {
 		hasConnections: (state) => state.connections.length > 0,
 		hasProfiles: (state) => state.profiles.length > 0,
+		/** Requested profile rights; browser support/ownership are checked by the VM store. */
+		vmRequested: (state) => (profile) => Boolean(state.settings.vm_enabled
+			&& profile?.enabled_tools?.includes('linux_vm')),
+		vmBridgeRequested: (state) => (profile) => Boolean(state.settings.vm_enabled
+			&& profile?.enabled_tools?.includes('linux_vm')
+			&& profile?.enabled_tools?.includes('nc_vm_bridge')),
 
 		/**
 		 * Tool rounds the agent loop may spend. Clamped here rather than at
@@ -303,11 +379,21 @@ export const useConfigStore = defineStore('config', {
 		},
 
 		async saveSettings(patch) {
-			this.settings = await api.updateSettings(patch)
+			const previousWisp = this.settings.vm_wisp_url
+			this.settings = normalizeSettings(await api.updateSettings(patch))
 
 			// the browser queries SearXNG directly, so a new instance url is
 			// not in the running page's CSP yet — same rule as connections
 			this.markCspStale(this.settings.searxng_url)
+			if (previousWisp !== this.settings.vm_wisp_url) {
+				// A new WISP origin is not in this page's CSP. Keep this separate
+				// from reloadRequired, which intentionally blocks normal chats.
+				this.vmReloadRequired = true
+			}
+
+			const { vmService } = await import('../services/vm.js')
+			await vmService.configure({ settings: this.settings })
+			this.vmRestartRequired = vmService.getState().restart_required
 		},
 
 		async reloadMemoryProfiles() {

@@ -41,6 +41,12 @@ class SettingsController extends ApiController {
 		?string $searxng_url = null,
 		?int $max_tool_rounds = null,
 		?bool $skills_enabled = null,
+		mixed $vm_enabled = null,
+		mixed $vm_memory_mib = null,
+		mixed $vm_idle_minutes = null,
+		mixed $vm_network = null,
+		mixed $vm_wisp_url = null,
+		mixed $vm_network_allowlist = null,
 	): DataResponse {
 		$data = array_filter([
 			'archive_folder' => $archive_folder,
@@ -53,6 +59,12 @@ class SettingsController extends ApiController {
 			'searxng_url' => $searxng_url,
 			'max_tool_rounds' => $max_tool_rounds,
 			'skills_enabled' => $skills_enabled,
+			'vm_enabled' => $vm_enabled,
+			'vm_memory_mib' => $vm_memory_mib,
+			'vm_idle_minutes' => $vm_idle_minutes,
+			'vm_network' => $vm_network,
+			'vm_wisp_url' => $vm_wisp_url,
+			'vm_network_allowlist' => $vm_network_allowlist,
 		], static fn ($v) => $v !== null);
 
 		return $this->handle(fn () => $this->service->update($this->uid(), $data));

@@ -7,6 +7,9 @@
 			<ChatView v-else />
 		</NcAppContent>
 
+		<!-- exactly one cross-chat dock and exactly one mounted terminal -->
+		<VmDock @openManager="openManager('vm')" />
+
 		<ManagerModal
 			v-if="managerOpen"
 			:initialTab="managerTab"
@@ -27,6 +30,7 @@ import ManagerModal from './components/ManagerModal.vue'
 import SetupHint from './components/SetupHint.vue'
 import ToolApproval from './components/ToolApproval.vue'
 import ToolQuestions from './components/ToolQuestions.vue'
+import VmDock from './components/VmDock.vue'
 import { quotePath, relativeToHome } from './services/paths.js'
 import { useChatStore } from './store/chat.js'
 import { useConfigStore } from './store/config.js'
@@ -96,6 +100,7 @@ export default {
 		SetupHint,
 		ToolApproval,
 		ToolQuestions,
+		VmDock,
 	},
 
 	setup() {

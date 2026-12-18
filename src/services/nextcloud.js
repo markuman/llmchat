@@ -1,6 +1,6 @@
 /**
- * Access to this Nextcloud, straight from the browser. Read-only, with one
- * exception: the memory file (3.0.0), see writeText().
+ * Access to this Nextcloud, straight from the browser. DAV reads and guarded
+ * binary/text writes for memory profiles and the explicitly approved VM bridge.
  *
  * No PHP proxy involved: the page is same-origin, so the session cookie and
  * CSRF token are already there and every request runs as the logged-in user
@@ -116,6 +116,12 @@ async function readCapped(response, limit) {
 	return { bytes: bytes.buffer }
 }
 
+/**
+ * Build the mandatory same-origin CSRF/OCS header set.
+ *
+ * @param {object} extra additional or overriding headers
+ * @return {object} fetch headers
+ */
 function headers(extra = {}) {
 	return {
 		// mandatory — see the file comment on the logout hazard
@@ -137,11 +143,15 @@ function headers(extra = {}) {
  * @return {Promise<Response>} the raw response
  */
 async function ncFetch(url, options = {}) {
+	const { signal, timeoutMs = REQUEST_TIMEOUT_MS, ...fetchOptions } = options
+	const timeout = AbortSignal.timeout(timeoutMs)
+
 	return fetch(url, {
 		method: 'GET',
 		credentials: 'same-origin',
-		signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-		...options,
+		...fetchOptions,
+		// AbortSignal.any() preserves the original AbortError/TimeoutError reason.
+		signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 		headers: headers(options.headers),
 	})
 }
@@ -410,6 +420,153 @@ const PROPFIND_BODY = '<?xml version="1.0" encoding="UTF-8"?>'
 	+ '<d:displayname/><d:getcontenttype/><d:getcontentlength/><d:resourcetype/>'
 	+ '</d:prop></d:propfind>'
 
+const STAT_PROPFIND_BODY = '<?xml version="1.0" encoding="UTF-8"?>'
+	+ '<d:propfind xmlns:d="DAV:"><d:prop>'
+	+ '<d:getcontenttype/><d:getcontentlength/><d:getetag/><d:resourcetype/>'
+	+ '</d:prop></d:propfind>'
+
+/**
+ * Return the contents of same-named XML elements, independent of their namespace
+ * prefix. This small DAV-only parser keeps statFile() usable in node tests; it
+ * does not resolve entities or fetch external resources.
+ *
+ * @param {string} xml xml fragment
+ * @param {string} name local element name
+ * @return {string[]} element bodies
+ */
+function xmlElements(xml, name) {
+	const tag = `(?:[A-Za-z_][\\w.-]*:)?${name}`
+	const pattern = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}\\s*>`, 'gi')
+	return [...xml.matchAll(pattern)].map((match) => match[1])
+}
+
+/**
+ * @param {string} xml xml fragment
+ * @param {string} name local element name
+ * @return {string|null} first element body
+ */
+function xmlElement(xml, name) {
+	return xmlElements(xml, name)[0] ?? null
+}
+
+/**
+ * @param {string} xml xml fragment
+ * @param {string} name local element name
+ * @return {boolean} whether an opening or self-closing tag exists
+ */
+function hasXmlElement(xml, name) {
+	const tag = `(?:[A-Za-z_][\\w.-]*:)?${name}`
+	return new RegExp(`<${tag}\\b[^>]*>`, 'i').test(xml)
+}
+
+/**
+ * @param {string} value xml text
+ * @return {string} decoded text
+ */
+function decodeXml(value) {
+	const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
+	return value.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (match, entity) => {
+		if (entity[0] !== '#') {
+			return entities[entity.toLowerCase()]
+		}
+		const hex = entity[1].toLowerCase() === 'x'
+		const number = Number.parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10)
+		const valid = Number.isInteger(number) && number >= 0 && number <= 0x10ffff
+		return valid ? String.fromCodePoint(number) : match
+	})
+}
+
+/**
+ * @param {string} xml xml fragment
+ * @param {string} name local element name
+ * @return {string} decoded, trimmed text
+ */
+function xmlText(xml, name) {
+	const body = xmlElement(xml, name)
+	return body === null ? '' : decodeXml(body.replace(/<[^>]*>/g, '')).trim()
+}
+
+/**
+ * Parse the single successful propstat from a Depth:0 response.
+ *
+ * @param {string} xml webdav multistatus document
+ * @return {object|null} file metadata
+ */
+function parseStatXml(xml) {
+	const responses = xmlElements(xml, 'response')
+	if (responses.length !== 1) {
+		return null
+	}
+	const response = responses[0]
+	const propstats = xmlElements(response, 'propstat')
+	const successful = propstats.find((propstat) => /\b200\b/.test(xmlText(propstat, 'status')))
+	if (propstats.length > 0 && !successful) {
+		return null
+	}
+	const prop = xmlElement(successful ?? response, 'prop') ?? successful ?? response
+	const resourceType = xmlElement(prop, 'resourcetype') ?? ''
+	const isDir = hasXmlElement(resourceType, 'collection')
+	const length = xmlText(prop, 'getcontentlength')
+	if (!isDir && !/^\d+$/.test(length)) {
+		return null
+	}
+	const size = Number(length)
+	if (!isDir && !Number.isSafeInteger(size)) {
+		return null
+	}
+
+	return {
+		is_dir: isDir,
+		size: isDir ? null : size,
+		etag: xmlText(prop, 'getetag') || null,
+		mime: xmlText(prop, 'getcontenttype') || null,
+	}
+}
+
+/**
+ * Stats one file without reading its content.
+ *
+ * @param {string} path file relative to the user's home
+ * @param {object} [options] options
+ * @param {AbortSignal} [options.signal] external abort signal
+ * @param {number} [options.timeoutMs] request timeout
+ * @return {Promise<object>} metadata, `{missing:true}`, or `{error}`
+ */
+export async function statFile(path, { signal, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+	const target = davUrl(path)
+	if (target.error) {
+		return target
+	}
+	if (!target.clean) {
+		return { error: 'a file path is required' }
+	}
+
+	const response = await ncFetch(target.url, {
+		method: 'PROPFIND',
+		signal,
+		timeoutMs,
+		headers: {
+			Depth: '0',
+			'OCS-APIRequest': 'false',
+			Accept: 'application/xml',
+			'Content-Type': 'application/xml; charset=utf-8',
+		},
+		body: STAT_PROPFIND_BODY,
+	})
+	if (response.status === 404) {
+		return { missing: true, path: target.clean }
+	}
+	if (!response.ok) {
+		return { error: `could not stat ${target.clean} (HTTP ${response.status})` }
+	}
+
+	const metadata = parseStatXml(await response.text())
+	if (!metadata) {
+		return { error: `could not stat ${target.clean}: invalid webdav response` }
+	}
+	return { path: target.clean, ...metadata }
+}
+
 /**
  * Lists one directory of the user's files, by path relative to their home.
  *
@@ -484,9 +641,17 @@ export async function listFiles(path = '') {
  * @param {string} path file relative to the home
  * @param {object} [options] options
  * @param {number} [options.maxBytes] ceiling, defaults to MAX_FILE_BYTES
- * @return {Promise<object>} `{path, mime, size, bytes}` or `{error}`
+ * @param {AbortSignal} [options.signal] external abort signal
+ * @param {string|null} [options.etag] confirmed etag for If-Match
+ * @param {number} [options.timeoutMs] hard request/body timeout
+ * @return {Promise<object>} `{path, mime, size, etag, bytes}` or `{error}`
  */
-export async function readFile(path, { maxBytes = MAX_FILE_BYTES } = {}) {
+export async function readFile(path, {
+	maxBytes = MAX_FILE_BYTES,
+	signal,
+	etag = null,
+	timeoutMs = FILE_TIMEOUT_MS,
+} = {}) {
 	const target = davUrl(path)
 	if (target.error) {
 		return target
@@ -494,8 +659,26 @@ export async function readFile(path, { maxBytes = MAX_FILE_BYTES } = {}) {
 	if (!target.clean) {
 		return { error: 'a file path is required' }
 	}
+	if (etag !== null && (typeof etag !== 'string' || !etag || /[\r\n]/.test(etag))) {
+		return { error: 'invalid etag' }
+	}
 
-	const response = await ncFetch(target.url, { signal: AbortSignal.timeout(FILE_TIMEOUT_MS) })
+	const response = await ncFetch(target.url, {
+		signal,
+		timeoutMs,
+		cache: etag ? 'no-store' : 'default',
+		headers: {
+			'OCS-APIRequest': 'false',
+			Accept: '*/*',
+			...(etag ? { 'If-Match': etag } : {}),
+		},
+	})
+	if (response.status === 412) {
+		return {
+			conflict: true,
+			error: `${target.clean} changed since its confirmed etag (HTTP 412) — stat it and approve the read again`,
+		}
+	}
 	if (!response.ok) {
 		return response.status === 404
 			? { error: `no such file: ${target.clean}` }
@@ -511,6 +694,7 @@ export async function readFile(path, { maxBytes = MAX_FILE_BYTES } = {}) {
 		path: target.clean,
 		mime: (response.headers.get('content-type') ?? 'application/octet-stream').split(';')[0].trim(),
 		size: body.bytes.byteLength,
+		etag: etagOf(response),
 		bytes: body.bytes,
 	}
 }
@@ -616,22 +800,48 @@ export async function readTextWithEtag(path, maxChars) {
 }
 
 /**
- * Writes a text file, guarded by its ETag (3.0.0, memory).
- *
- * There is no unguarded write: with an etag the request carries `If-Match`,
- * without one `If-None-Match: *` — "only if it does not exist yet". Anything
- * that changed the file in between (the Text editor, another tab, a sync
- * client) turns into a 412 the caller handles, instead of being overwritten.
+ * @param {Error} error fetch failure
+ * @param {AbortSignal|undefined} signal external signal
+ * @return {boolean} whether the failure must remain an abort/timeout rejection
+ */
+function isAbortFailure(error, signal) {
+	return signal?.aborted || error?.name === 'AbortError' || error?.name === 'TimeoutError'
+}
+
+/**
+ * Writes exactly one binary body with an etag guard. An etag means replace only
+ * that version; null means create only if no file exists.
  *
  * @param {string} path file relative to the home
- * @param {string} text new content
- * @param {string|null} etag what the content was based on, null for a new file
- * @return {Promise<{etag: string|null}|{conflict: true}|{error: string}>} result
+ * @param {ArrayBuffer|ArrayBufferView} bytes binary body
+ * @param {object} [options] options
+ * @param {string} [options.mime] content type
+ * @param {string|null} [options.etag] confirmed old etag, null for a new file
+ * @param {AbortSignal} [options.signal] external abort signal
+ * @param {number} [options.timeoutMs] request timeout
+ * @return {Promise<object>} `{path,size,etag}`, `{conflict:true,error}`, or `{error}`
  */
-export async function writeText(path, text, etag) {
+export async function writeFile(path, bytes, {
+	mime = 'application/octet-stream',
+	etag = null,
+	signal,
+	timeoutMs = FILE_TIMEOUT_MS,
+} = {}) {
 	const target = davUrl(path)
 	if (target.error) {
 		return target
+	}
+	if (!target.clean) {
+		return { error: 'a file path is required' }
+	}
+	if (!(bytes instanceof ArrayBuffer) && !ArrayBuffer.isView(bytes)) {
+		return { error: 'writeFile needs an ArrayBuffer or an ArrayBuffer view' }
+	}
+	if (typeof mime !== 'string' || !mime || /[\0\r\n]/.test(mime)) {
+		return { error: 'invalid content type' }
+	}
+	if (etag !== null && (typeof etag !== 'string' || !etag || /[\r\n]/.test(etag))) {
+		return { error: 'invalid etag' }
 	}
 
 	const guard = etag ? { 'If-Match': etag } : { 'If-None-Match': '*' }
@@ -639,44 +849,101 @@ export async function writeText(path, text, etag) {
 	try {
 		response = await ncFetch(target.url, {
 			method: 'PUT',
+			signal,
+			timeoutMs,
 			headers: {
 				'OCS-APIRequest': 'false',
-				'Content-Type': 'text/markdown; charset=utf-8',
+				Accept: 'application/xml, text/plain, */*',
+				'Content-Type': mime,
 				...guard,
 			},
-			body: text,
+			body: bytes,
 		})
 	} catch (error) {
-		return { error: error.message }
+		if (isAbortFailure(error, signal)) {
+			throw error
+		}
+		return { error: error?.message ?? String(error) }
 	}
 
 	if (response.status === 412) {
-		return { conflict: true }
+		return {
+			status: 412,
+			conflict: true,
+			error: `could not write ${target.clean}: the file changed or already exists; confirm its current etag and approve the write again (HTTP 412)`,
+		}
 	}
 	if (response.status === 409) {
-		return { error: 'parent folder missing — save the memory profile once to create it again' }
+		return {
+			status: 409,
+			error: `could not write ${target.clean}: the parent folder does not exist (HTTP 409)`,
+		}
 	}
 	if (!response.ok) {
-		return { error: `could not write ${target.clean} (HTTP ${response.status})` }
+		return { status: response.status, error: `could not write ${target.clean} (HTTP ${response.status})` }
 	}
 
-	const fresh = etagOf(response)
-	if (fresh) {
-		return { etag: fresh }
+	let fresh = etagOf(response)
+	if (!fresh) {
+		// Some proxies drop the header on PUT. The write already happened, so a
+		// failed follow-up HEAD must not be reported as a failed write.
+		try {
+			const head = await ncFetch(target.url, {
+				method: 'HEAD',
+				signal,
+				timeoutMs,
+				cache: 'no-store',
+				headers: { 'OCS-APIRequest': 'false' },
+			})
+			fresh = head.ok ? etagOf(head) : null
+		} catch (error) {
+			if (isAbortFailure(error, signal)) {
+				throw error
+			}
+		}
 	}
 
-	// some proxies drop the header on PUT; ask instead of guessing
+	return { path: target.clean, size: bytes.byteLength, etag: fresh }
+}
+
+/**
+ * Writes a text file through writeFile(), preserving the memory caller's
+ * positional etag argument and its `{conflict:true}` retry convention.
+ *
+ * @param {string} path file relative to the home
+ * @param {string} text new content
+ * @param {string|null} etag what the content was based on, null for a new file
+ * @param {object} [options] options
+ * @param {AbortSignal} [options.signal] external abort signal
+ * @return {Promise<{etag: string|null}|{conflict: true}|{error: string}>} result
+ */
+export async function writeText(path, text, etag, { signal } = {}) {
+	let written
 	try {
-		const head = await ncFetch(target.url, {
-			method: 'HEAD',
-			cache: 'no-store',
-			headers: { 'OCS-APIRequest': 'false' },
+		written = await writeFile(path, new TextEncoder().encode(text), {
+			mime: 'text/markdown; charset=utf-8',
+			etag,
+			signal,
+			timeoutMs: REQUEST_TIMEOUT_MS,
 		})
-
-		return { etag: head.ok ? etagOf(head) : null }
-	} catch {
-		return { etag: null }
+	} catch (error) {
+		// The memory caller historically received timeout/network failures as
+		// {error}; explicit aborts still propagate to the operation owner.
+		if (error?.name === 'TimeoutError' && !signal?.aborted) {
+			return { error: error.message }
+		}
+		throw error
 	}
+	if (written.conflict) {
+		return { conflict: true }
+	}
+	if (written.status === 409) {
+		return { error: 'parent folder missing — save the memory profile once to create it again' }
+	}
+	if (written.error) {
+		return { error: written.error }
+	}
+	return { etag: written.etag }
 }
 
 /**

@@ -1,7 +1,7 @@
 {
 	"name": "llmchat",
 	"description": "Nextcloud LLM chat app",
-	"version": "3.2.1",
+	"version": "4.0.0",
 	"license": "AGPL-3.0-or-later",
 	"private": true,
 	"type": "module",
@@ -10,6 +10,8 @@
 		"dev": "NODE_ENV=development vite --mode development build",
 		"watch": "NODE_ENV=development vite --mode development build --watch",
 		"test": "node --test src/services/*.test.js",
+		"test:vm": "tools/vm/test.sh",
+		"vm:assets": "tools/vm/build.sh assets/vm",
 		"lint": "eslint src",
 		"lint:fix": "eslint src --fix"
 	},
@@ -22,13 +24,16 @@
 		"@nextcloud/l10n": "^3.4.1",
 		"@nextcloud/router": "^3.1.0",
 		"@nextcloud/vue": "^9.11.0",
+		"@xterm/addon-fit": "0.11.0",
 		"dompurify": "^3.2.7",
 		"highlight.js": "^11.11.1",
 		"marked": "^15.0.12",
 		"pdfjs-dist": "^4.10.38",
 		"pinia": "^2.3.1",
+		"unkernel": "https://github.com/pithings/unkernel/archive/6a1d57d906d10a1d6b4e31a3ecdf89b8e0e6640e.tar.gz",
 		"vue": "^3.5.18",
-		"vue-material-design-icons": "^5.3.1"
+		"vue-material-design-icons": "^5.3.1",
+		"xterm": "5.3.0"
 	},
 	"devDependencies": {
 		"@nextcloud/browserslist-config": "^3.1.2",
@@ -40,8 +45,8 @@
 		"vite": "^7.3.6"
 	},
 	"engines": {
-		"node": "^20 || ^22 || ^24",
-		"npm": "^10 || ^11 || ^12"
+		"node": ">=24.20",
+		"npm": ">=11"
 	},
 	"browserslist": [
 		"extends @nextcloud/browserslist-config"
