@@ -29,12 +29,17 @@
 Every other Nextcloud AI integration proxies your prompts through PHP. This one doesn't. Requests
 go straight from your browser to the model — which has two consequences most people underestimate:
 
-🔒 **Nextcloud never sees your prompts or responses.** Not in the database, not in the logs,
-not in a request buffer. Not "we promise not to look" — it structurally cannot.
+🔒 **Nextcloud never sees your prompts or responses in transit.** Not in the database, not in the
+logs, not in a request buffer — unless you explicitly archive the chat. Not "we promise not to
+look" — it structurally cannot.
 
 🏠 **`localhost` means *your* laptop.** Your Nextcloud can sit in a datacenter in Frankfurt and
 still chat with the Ollama running on the ThinkPad on your desk. No tunnel, no VPN, no exposed
 port. **No server-side LLM app can do this**, because their `localhost` is the server's.
+
+**Direct attachments follow the same route.** Images, PDFs and text/code files go from your browser
+straight to the LLM endpoint. They are stored locally in IndexedDB and only go to Nextcloud when you
+explicitly **archive** the chat — never as a hidden upload along the way.
 
 ---
 
@@ -71,6 +76,19 @@ first. On by default, off if you like living dangerously.
 </td></tr>
 <tr><td valign="top">
 
+### 📎 Direct attachments
+Up to five images, PDFs or text/code files per message — pick, paste or drop them. Preview chips
+show processing errors immediately. Bytes go browser → LLM and stay local until you archive.
+
+</td><td valign="top">
+
+### 🗂️ Archives with the evidence
+Archiving writes the Markdown chat and, when present, a sibling `.attachments/` folder with the
+files and relative links. Nextcloud Text renders the images; failed archives are rolled back.
+
+</td></tr>
+<tr><td valign="top">
+
 ### 📓 Skills you write yourself
 A Markdown file per task: which source to use, what to do with the answer, how to lay it out.
 Ships with a weather skill that replaces a web search with one API call — read it, change it,
@@ -86,8 +104,8 @@ question, hit Shift+Enter (Enter sends, if you switch that on under Settings →
 <tr><td valign="top">
 
 ### 💾 Chats live in your browser
-IndexedDB, not the server. Searchable in place, and the ones worth keeping archive as Markdown
-into your Nextcloud files — versioning and sync for free.
+IndexedDB, not the server. Searchable in place, and the ones worth keeping archive as Markdown —
+with an attachment folder when needed — into your Nextcloud files. Versioning and sync for free.
 
 </td><td valign="top">
 
@@ -210,6 +228,55 @@ URL; renaming does nothing.
 
 ---
 
+## 📎 Direct attachments
+
+The **+** button in the composer attaches files you want to give the model **directly**. It offers
+**“Datei vom Gerät”** for local files and, with `nc_read` enabled, **“Nextcloud-Pfad einfügen”** for
+the existing path-based tools. Those are different things: a Nextcloud path is read later by a tool;
+a direct attachment travels with your message. You can also **paste** or **drop** files onto the
+composer. Before sending, chips show a thumbnail or file icon, the name, processing state and an
+**×** to remove them. A message may contain text, attachments, or just attachments.
+
+**Up to five attachments per message, mixed types allowed.** PNG, JPEG, WebP and GIF images, PDFs,
+and text/code (`text/*`, Markdown, CSV, JSON, logs and common source-code extensions) are supported.
+Audio, video and Office documents are not. Every attachment is capped at **10 MiB**; text/code has a
+tighter **200 KiB** limit.
+
+| Type | What happens when you attach it |
+|---|---|
+| **Images** | Decoded with EXIF orientation applied. JPEG/WebP/GIF and PNG files of 1 MiB or more are re-encoded as JPEG, which strips metadata such as GPS. Smaller PNG screenshots may stay PNG. The longer edge is capped at 1568 px; animated images contribute their first frame. |
+| **PDFs** | The original Blob stays local, alongside extracted text and the page count. Text extraction is capped at 24 000 characters and truncation is labelled. With vision, up to three textless pages are rendered as images; missing pages are named instead of silently disappearing. |
+| **Text/code** | Read as UTF-8 and stored with the decoded string. Oversized or unsupported files are rejected on the chip before anything is sent. |
+
+Processed images also respect the **5 MiB provider limit**. If an image cannot be shrunk far enough,
+it is rejected on the chip rather than failing later in the model request.
+
+**Vision is a per-profile switch, not a model-name guess.** Without **“Model can see images”**,
+image attachments are rejected with “profil kann keine bilder sehen”; text and PDF text still work.
+A wholly scanned PDF needs vision too. A hybrid PDF keeps its readable text and explicitly names
+pages that cannot be shown.
+
+**Preparation happens immediately, not at send time.** The processed image — not the original phone
+photo — is what gets stored and sent. Attachments are persisted as **Blobs in IndexedDB**, not as
+base64. Base64 exists only transiently in the `data:` URI of an outgoing OpenAI-compatible
+`image_url` block; text and PDF text travel as text blocks. No `file`/`input_file` type is used, so
+LiteLLM, Ollama and llama.cpp get the same compatible shape.
+
+**Pixels age out; text does not.** Image data is sent only for attachments in the last **two user
+turns**. Older images become a short text stub, while text and extracted PDF text remain available.
+Regenerate keeps attachments, and edit lets you remove individual ones. Title generation, recap,
+compact and memory side calls receive **text only**, never attachment bytes. The context-token
+indicator counts text normally and estimates images from their pixel dimensions.
+
+**Archiving is the deliberate Nextcloud exception.** Only then are attachment bytes uploaded, as
+multipart form data. The archive contains `{slug}.md` next to `{slug}.attachments/`; the slug gets a
+unique suffix to avoid collisions. Files are numbered (`01-name.png`, `02-document.pdf`) and linked
+relatively, so Nextcloud Text renders images. Server-side checks cover names, actual MIME types and
+sizes, and any failure cleans up the incomplete archive. The prepared image version is archived,
+which is also what was sent to the model.
+
+---
+
 ## 🧰 Tools
 
 Off by default. Enabled per profile, individually — because they cost you very different things:
@@ -255,11 +322,12 @@ themselves automatically.
 Paths are relative to your home, exactly as they read in the Files app — `Documents/report.pdf`.
 PDF text extraction runs in your browser via pdf.js; the server neither parses nor sees the file.
 
-You don't have to type those paths. With the Nextcloud tools on, the composer grows a paperclip
-that opens the normal Files dialog; picked files land in the prompt as plain quoted paths, which
-is exactly what the tools take as an argument. Multi-select and folders included. The alternative
-— describing the file and hoping the model finds it — costs a search, a directory listing, and
-frequently the wrong file.
+You don't have to type those paths. With the Nextcloud tools on, the composer's **+** menu includes
+**“Nextcloud-Pfad einfügen”**, which opens the normal Files dialog; picked files land in the prompt
+as plain quoted paths, exactly what the tools take as an argument. Multi-select and folders included.
+This is separate from [direct attachments](#-direct-attachments): no file bytes are attached here.
+The alternative — describing the file and hoping the model finds it — costs a search, a directory
+listing, and frequently the wrong file.
 
 Reads stop at 50 MB, and a text read stops at whatever its character cap could possibly need —
 the transfer is aborted mid-stream, so pointing the model at an 800 MB scan costs a kilobyte
@@ -269,18 +337,19 @@ rather than your bandwidth and a hung tab.
 absent too: CalDAV means parsing iCal in the browser, and a half-working calendar tool is worse
 than no calendar tool.
 
-### 👁️ Images, if the model can see
+### 👁️ Tool images, if the model can see
 
 A separate per-profile switch, off by default: **"Model can see images"**. With it on, `nc_read`
 gains two more functions — load an image file, or render one page of a PDF as an image. Both hand
 actual picture data to the model, which is why they're not offered without the switch: a
 text-only model would get a megabyte of base64 it can't read, at full token price. Nothing infers
 this from the model name, because that list changes weekly and a wrong guess fails in both
-directions.
+directions. The same switch also controls [direct image attachments](#-direct-attachments).
 
-One image per answer, 10 MB per file, both hard. The image travels as a `data:` URI in a
-multimodal message and stays ephemeral like every other tool round — it is never written to your
-chat history and never re-sent with the next message.
+For **tool results**, one image per answer and 10 MB per file are hard limits. The image travels as
+a `data:` URI in a multimodal message and stays ephemeral like every other tool round — it is never
+written to your chat history and never re-sent with the next message. Direct attachments have
+different persistence and aging rules, described above.
 
 Both a rendered PDF page and a loaded image come out as a JPEG at 1568 px on the *longer* edge —
 the long edge rather than the width, so a landscape timetable keeps its resolution where the small
@@ -513,24 +582,30 @@ server creates the empty file once when you save a memory; that is the only time
 |---|---|---|
 | Connections, profiles, preferences | Nextcloud database | should follow you across devices |
 | API keys | Nextcloud database, encrypted (`ICrypto`) | see [Security](#-security) |
-| **Active chats** | **your browser (IndexedDB)** | the server has no business seeing them |
-| Archived chats | your Nextcloud files, as Markdown | search, versioning, sharing, sync for free |
+| **Active chats and direct attachments** | **your browser (IndexedDB), attachments as Blobs** | the server has no business seeing them |
+| Archived chats | your Nextcloud files, as Markdown plus an optional `.attachments/` folder | search, versioning, sharing, sync for free |
 | Memory | your Nextcloud files, as Markdown | readable, editable, versioned – written by your browser via WebDAV, never by this app's server code |
 
 > **Chat history is per browser, per device.** A different machine means a different history.
 > That's the deliberate consequence of not storing conversations server-side — and exactly why
 > the archive button exists. Archive what you want to keep.
 
-> **Memory and archives are files at rest.** This app's PHP code does not handle the memory — your
-> browser writes it through Nextcloud's own WebDAV — but once written it is an ordinary file in
-> your Nextcloud, readable by whoever can read your files, an admin included unless server-side
-> encryption says otherwise. Same as everything else in there. Keep it to what you would put in a
-> note.
+> **Memory, archives and archived attachments are files at rest.** This app's PHP code does not
+> handle the memory — your browser writes it through Nextcloud's own WebDAV — but once written it
+> is an ordinary file in your Nextcloud, readable by whoever can read your files, an admin included
+> unless server-side encryption says otherwise. Same for attachment bytes uploaded by an explicit
+> archive. Keep all of it to what you would put in a note.
 
-Archives land in `{folder}/{YYYY}/{YYYY-MM-DD}-{slug}.md` and contain the conversation and
-nothing else: your messages as plain text, the answers quoted twice (`> > …`), a `---` at every
+The Markdown lands in `{folder}/{YYYY}/{YYYY-MM-DD}-{slug}.md` and contains the conversation, not
+configuration: your messages as plain text, the answers quoted twice (`> > …`), a `---` at every
 change of speaker. No front matter, no profile, model or system prompt — title and date are in the file
 name, and the file is for reading the chat back, not for reproducing the setup.
+
+When a chat has direct attachments, the slug gets a unique suffix and the Markdown sits next to
+`{slug}.attachments/`. Numbered files are linked relatively (`01-name.png`, `02-document.pdf`), so
+images render in Nextcloud Text and PDFs/text files remain ordinary downloads. Deleting a chat or
+message locally also deletes its IndexedDB attachments; archiving is the only operation that copies
+those bytes to Nextcloud.
 
 ---
 
@@ -566,7 +641,7 @@ name, and the file is for reading the chat back, not for reproducing the setup.
 
 ## 🚫 Not in scope
 
-File uploads · RAG · embeddings · MCP resources, prompts and sampling · writing to Nextcloud (except your own memory file) · admin-managed shared keys · a server-side LLM
+Audio/video/Office attachments · RAG · embeddings · MCP resources, prompts and sampling · writing to Nextcloud (except your memory file and explicit chat archives) · admin-managed shared keys · a server-side LLM
 proxy · image generation · TTS/STT
 
 Left out on purpose, not forgotten. The server-side proxy in particular would undo the entire
@@ -579,6 +654,7 @@ point of the app.
 ```bash
 npm run watch    # rebuild on change
 npm run build    # production bundle
+make test        # lint plus the JavaScript and ArchiveService test suites
 ```
 
 The PHP side is deliberately thin: settings and memory-profile CRUD, archive writing, CSP generation, initial state,
