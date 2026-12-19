@@ -13,6 +13,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
 - VM and Nextcloud bridge tool calls now follow the profile's ordinary
   **Ask before each tool call** setting instead of requiring a separate mandatory
   approval. MCP calls still always require approval.
+- Removed the VM host/port allowlist. Networking remains off by default; an optional
+  WISP server now owns destination policy. See `tools/vm/NETWORK.md` for the trust
+  and deployment requirements.
 
 ## 4.0.1 – 2026-12-19
 

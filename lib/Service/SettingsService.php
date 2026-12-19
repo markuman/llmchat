@@ -38,7 +38,6 @@ class SettingsService {
 		'vm_idle_minutes' => 10,
 		'vm_network' => 'off',
 		'vm_wisp_url' => '',
-		'vm_network_allowlist' => '',
 	];
 
 	private const VM_SETTINGS = [
@@ -47,7 +46,6 @@ class SettingsService {
 		'vm_idle_minutes',
 		'vm_network',
 		'vm_wisp_url',
-		'vm_network_allowlist',
 	];
 
 	public function __construct(
@@ -63,9 +61,8 @@ class SettingsService {
 			$settings[$key] = $raw === '' ? $default : $this->cast($key, $raw);
 		}
 
-		// A partially corrupt allowlist must never leave networking enabled.
-		if ($settings['vm_network'] === 'allowlist'
-			&& ($settings['vm_wisp_url'] === '' || $settings['vm_network_allowlist'] === '')) {
+		// WISP without a valid endpoint must never leave networking enabled.
+		if ($settings['vm_network'] === 'wisp' && $settings['vm_wisp_url'] === '') {
 			$settings['vm_network'] = 'off';
 		}
 
@@ -102,11 +99,8 @@ class SettingsService {
 			}
 		}
 
-		if ($candidate['vm_network'] === 'allowlist'
-			&& ($candidate['vm_wisp_url'] === '' || $candidate['vm_network_allowlist'] === '')) {
-			throw new BadRequestException(
-				'vm_network=allowlist requires a valid vm_wisp_url and at least one allowlist rule'
-			);
+		if ($candidate['vm_network'] === 'wisp' && $candidate['vm_wisp_url'] === '') {
+			throw new BadRequestException('vm_network=wisp requires a valid vm_wisp_url');
 		}
 
 		foreach ($writes as $key => $value) {
@@ -129,9 +123,13 @@ class SettingsService {
 			'vm_enabled' => $raw === '1',
 			'vm_memory_mib' => in_array($raw, ['256', '512', '1024', '2048'], true) ? (int)$raw : 512,
 			'vm_idle_minutes' => $this->castIdleMinutes($raw),
-			'vm_network' => in_array($raw, ['off', 'allowlist'], true) ? $raw : 'off',
+			'vm_network' => match ($raw) {
+				'off', 'wisp' => $raw,
+				// Migration only: the retired rules are deliberately not read.
+				'allowlist' => 'wisp',
+				default => 'off',
+			},
 			'vm_wisp_url' => $this->normalizeWispUrl($raw) ?? '',
-			'vm_network_allowlist' => $this->normalizeAllowlist($raw) ?? '',
 			default => $raw,
 		};
 	}
@@ -174,10 +172,10 @@ class SettingsService {
 				}
 				return $value;
 			case 'vm_network':
-				if (!is_string($value) || !in_array($value, ['off', 'allowlist'], true)) {
-					throw new BadRequestException('vm_network must be off or allowlist');
+				if (!is_string($value) || !in_array($value, ['off', 'wisp', 'allowlist'], true)) {
+					throw new BadRequestException('vm_network must be off or wisp');
 				}
-				return $value;
+				return $value === 'allowlist' ? 'wisp' : $value;
 			case 'vm_wisp_url':
 				if (!is_string($value)) {
 					throw new BadRequestException('vm_wisp_url must be a string');
@@ -187,17 +185,6 @@ class SettingsService {
 					throw new BadRequestException('vm_wisp_url must be a valid wss URL without credentials or a fragment');
 				}
 				return $url;
-			case 'vm_network_allowlist':
-				if (!is_string($value)) {
-					throw new BadRequestException('vm_network_allowlist must be a string');
-				}
-				$allowlist = $this->normalizeAllowlist($value);
-				if ($allowlist === null) {
-					throw new BadRequestException(
-						'vm_network_allowlist must contain at most 100 valid hostname:80 or hostname:443 rules'
-					);
-				}
-				return $allowlist;
 		}
 
 		throw new BadRequestException('unknown VM setting');
@@ -275,38 +262,6 @@ class SettingsService {
 		}
 
 		return $normalized;
-	}
-
-	private function normalizeAllowlist(string $value): ?string {
-		if (preg_match('/[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]/', $value)) {
-			return null;
-		}
-		$value = trim($value);
-		if ($value === '') {
-			return '';
-		}
-
-		$lines = preg_split('/\r\n|\n|\r/', $value);
-		if ($lines === false || count($lines) > 100) {
-			return null;
-		}
-
-		$normalized = [];
-		foreach ($lines as $line) {
-			$line = trim($line);
-			if (!preg_match('/^([^:]+):([0-9]+)$/D', $line, $matches)
-				|| ($matches[2] !== '80' && $matches[2] !== '443')) {
-				return null;
-			}
-
-			$hostname = $this->normalizeHostname($matches[1]);
-			if ($hostname === null) {
-				return null;
-			}
-			$normalized[] = $hostname . ':' . $matches[2];
-		}
-
-		return implode("\n", $normalized);
 	}
 
 	private function normalizeHostname(string $hostname): ?string {

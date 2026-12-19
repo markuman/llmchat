@@ -196,7 +196,6 @@ namespace {
 			'searxng_url' => '',
 			'vm_network' => 'off',
 			'vm_wisp_url' => '',
-			'vm_network_allowlist' => '',
 		], $settings);
 		$initialState = new VmPageInitialState();
 		$connectionService = new ConnectionService();
@@ -239,7 +238,6 @@ namespace {
 	runVmPageTest('WASM and same-origin worker CSP are unconditional; offline WISP is absent', static function (): void {
 		[$controller, $initialState] = vmPageFixture([
 			'vm_wisp_url' => 'wss://configured-but-off.example/wisp',
-			'vm_network_allowlist' => 'guest.example:443',
 		]);
 		$response = $controller->index();
 		$csp = $response->getContentSecurityPolicy();
@@ -254,9 +252,8 @@ namespace {
 			[
 				'searxng_url' => 'https://search.example/',
 				'vm_enabled' => true,
-				'vm_network' => 'allowlist',
+				'vm_network' => 'wisp',
 				'vm_wisp_url' => 'wss://wisp.example:8443/path?ignored=1',
-				'vm_network_allowlist' => 'guest.example:443',
 			],
 			[new VmPageConnection('http://127.0.0.1:11434/v1')],
 			[['domains' => ['skill.example', 'skill.example']]]
@@ -277,9 +274,8 @@ namespace {
 	runVmPageTest('master-off keeps a configured WISP origin out of connect-src', static function (): void {
 		[$controller] = vmPageFixture([
 			'vm_enabled' => false,
-			'vm_network' => 'allowlist',
+			'vm_network' => 'wisp',
 			'vm_wisp_url' => 'wss://wisp.example/wisp',
-			'vm_network_allowlist' => 'guest.example:443',
 		]);
 		$csp = $controller->index()->getContentSecurityPolicy();
 		checkVmPage($csp?->connectDomains === [], 'master-off page gained a WISP connect source');

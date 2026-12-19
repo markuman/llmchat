@@ -493,8 +493,8 @@ export default {
 			if (this.form.enabled_tools.includes('nc_vm_bridge')) {
 				hints.push(this.t('llmchat', 'The Nextcloud bridge can copy content in both directions, but only one authorized file at a time; it is not a mount or sync.'))
 			}
-			if (this.config.settings.vm_network === 'allowlist') {
-				hints.push(this.t('llmchat', 'With networking enabled, the WISP operator sees target names, ports and unencrypted HTTP traffic. TLS remains end-to-end in the guest; the allowlist is not content filtering.'))
+			if (this.config.settings.vm_network === 'wisp') {
+				hints.push(this.t('llmchat', 'With networking enabled, the WISP server decides which destinations are allowed. Only use a server you trust: it sees target names, ports and unencrypted HTTP traffic. TLS remains end-to-end in the guest.'))
 			}
 			return hints.join(' ')
 		},

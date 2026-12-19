@@ -413,7 +413,6 @@ async function workerHarness(options = {}) {
 				memoryMiB: 512,
 				network: 'off',
 				wispUrl: '',
-				allowlist: [],
 				...settings,
 			},
 			manifest: image,
@@ -612,21 +611,25 @@ test('owner hash is sha-256 of an unambiguous origin/uid tuple and derives separ
 test('settings and exec normalization are strict and drop free env', () => {
 	const settings = normalizeVmSettings({
 		vm_enabled: true,
+		vm_network: 'wisp',
+		vm_wisp_url: 'wss://wisp.example/socket',
+		vm_network_allowlist: 'ignored.example:443',
+	})
+	assert.equal(settings.network, 'wisp')
+	assert.equal(settings.wispUrl, 'wss://wisp.example/socket')
+	assert.equal(Object.hasOwn(settings, 'allowlist'), false)
+	assert.equal(Object.hasOwn(settings, 'allowlistText'), false)
+	const legacy = normalizeVmSettings({
 		vm_network: 'allowlist',
 		vm_wisp_url: 'wss://wisp.example/socket',
-		vm_network_allowlist: 'bücher.example:443\nexample.org:80\nexample.org:80',
+		vm_network_allowlist: 'ignored.example:443',
 	})
-	assert.deepEqual(settings.allowlist, [
-		{ host: 'xn--bcher-kva.example', port: 443 },
-		{ host: 'example.org', port: 80 },
-	])
+	assert.equal(legacy.network, 'wisp')
+	assert.equal(Object.hasOwn(legacy, 'allowlist'), false)
 	for (const invalid of [
-		{ vm_network: 'allowlist', vm_wisp_url: '', vm_network_allowlist: 'example.org:443' },
-		{ vm_network: 'allowlist', vm_wisp_url: 'wss://wisp.example', vm_network_allowlist: '' },
-		{ vm_network: 'allowlist', vm_wisp_url: 'wss://wisp.example', vm_network_allowlist: '127.0.0.1:80' },
-		{ vm_network: 'allowlist', vm_wisp_url: 'wss://wisp.example', vm_network_allowlist: '0x7f000001:80' },
-		{ vm_network: 'allowlist', vm_wisp_url: 'https://wisp.example', vm_network_allowlist: 'example.org:80' },
-		{ vm_network: 'allowlist', vm_wisp_url: 'wss://wisp.example', vm_network_allowlist: 'example.org:80\n\nexample.net:443' },
+		{ vm_network: 'wisp', vm_wisp_url: '' },
+		{ vm_network: 'wisp', vm_wisp_url: 'https://wisp.example' },
+		{ vm_network: 'open', vm_wisp_url: 'wss://wisp.example' },
 		{ vm_memory_mib: 300 },
 	]) { assert.throws(() => normalizeVmSettings(invalid)) }
 	const normalized = normalizeExecRequest('vm_exec', {
@@ -714,7 +717,7 @@ test('snapshot compatibility checks image, disk generation, devices and mac with
 	const current = { manifest: harness.image, settings, owner: harness.owner, disk }
 	assert.equal(snapshotCompatibilityError(meta, current), null)
 	assert.match(snapshotCompatibilityError(meta, { ...current, disk: { ...disk, generation: 8 } }), /disk changed/)
-	assert.match(snapshotCompatibilityError(meta, { ...current, settings: { ...settings, network: 'allowlist' } }), /MAC|device/)
+	assert.match(snapshotCompatibilityError(meta, { ...current, settings: { ...settings, network: 'wisp' } }), /MAC|device/)
 	assert.match(snapshotCompatibilityError({ ...meta, sdkSha256: '0'.repeat(64) }, current), /sdk/)
 	assert.match(snapshotCompatibilityError({ ...meta, kernelSha256: '0'.repeat(64) }, current), /kernel/)
 	assert.match(snapshotCompatibilityError({ ...meta, devices: { ...meta.devices, serial: {} } }, current), /unexpected snapshot device/)
@@ -791,24 +794,19 @@ test('worker rejects ram fallback or disk identity mismatch before createKernel'
 	assert.equal(wrong.calls.create.length, 0)
 })
 
-test('allowlist uses connectByName, a stable mac and exact tcp host/port rules only', async () => {
+test('wisp uses the server backend directly with a stable mac and no browser policy filter', async () => {
 	const harness = await workerHarness()
 	await harness.start({
-		network: 'allowlist',
+		network: 'wisp',
 		wispUrl: 'wss://wisp.example/socket',
-		allowlist: [{ host: 'example.org', port: 443 }],
+		allowlist: [{ host: 'ignored.example', port: 443 }],
 	})
 	assert.deepEqual(harness.calls.wisp, ['wss://wisp.example/socket'])
-	assert.equal(harness.calls.policy[0].options.connectByName, true)
+	assert.equal(harness.calls.policy.length, 0, 'no client-side destination policy may be installed')
 	assert.equal(harness.calls.net[0].mac, harness.owner.mac)
-	const policy = harness.calls.policy[0].policy
-	assert.equal(policy({ transport: 'tcp', name: 'example.org', port: 443 }), true)
-	assert.equal(policy({ transport: 'tcp', name: 'other.example', port: 443 }), false)
-	assert.equal(policy({ transport: 'tcp', name: 'example.org', port: 80 }), false)
-	assert.equal(policy({ transport: 'udp', name: 'example.org', port: 443 }), false)
-	assert.equal(policy({ transport: 'tcp', port: 443 }), false)
 	const options = harness.calls.create[0]
 	assert.strictEqual(options.net.options.mac, harness.owner.mac)
+	assert.strictEqual(options.net.options.backend.url, 'wss://wisp.example/socket')
 })
 
 test('finite exec drains both streams, caps each at 24000 chars and closes stdin', async () => {

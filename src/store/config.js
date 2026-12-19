@@ -46,7 +46,6 @@ export const VM_SETTING_DEFAULTS = Object.freeze({
 	vm_idle_minutes: 10,
 	vm_network: 'off',
 	vm_wisp_url: '',
-	vm_network_allowlist: '',
 })
 
 const DEFAULT_SETTINGS = {
@@ -69,30 +68,15 @@ function validVmNetwork(settings) {
 	}
 	try {
 		const wisp = new URL(settings.vm_wisp_url)
-		if (wisp.protocol !== 'wss:' || wisp.username || wisp.password || wisp.hash) {
-			return false
-		}
-		const lines = settings.vm_network_allowlist.split('\n')
-		if (lines.length === 0 || lines.length > 100) {
-			return false
-		}
-		return lines.every((line) => {
-			const match = /^([^:]+):(80|443)$/.exec(line)
-			if (!match || match[1].includes('*')) {
-				return false
-			}
-			const host = new URL(`http://${match[1]}`).hostname.toLowerCase()
-			return host === match[1].toLowerCase().replace(/\.$/, '')
-				&& !/^\d{1,3}(\.\d{1,3}){3}$/.test(host)
-				&& host.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
-		})
+		return wisp.protocol === 'wss:' && !wisp.username && !wisp.password && !wisp.hash
 	} catch {
 		return false
 	}
 }
 
 export function vmWispOrigin(settings) {
-	if (settings.vm_enabled !== true || settings.vm_network !== 'allowlist' || !settings.vm_wisp_url) {
+	const network = settings.vm_network === 'allowlist' ? 'wisp' : settings.vm_network
+	if (settings.vm_enabled !== true || network !== 'wisp' || !settings.vm_wisp_url) {
 		return ''
 	}
 	try {
@@ -106,6 +90,8 @@ export function vmWispOrigin(settings) {
 export function normalizeSettings(raw = {}) {
 	const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
 	const settings = { ...DEFAULT_SETTINGS, ...source }
+	// The retired destination-rule setting is never exposed or used again.
+	delete settings.vm_network_allowlist
 	settings.vm_enabled = source.vm_enabled === true
 	settings.vm_memory_mib = [256, 512, 1024, 2048].includes(source.vm_memory_mib)
 		? source.vm_memory_mib
@@ -114,13 +100,11 @@ export function normalizeSettings(raw = {}) {
 		&& source.vm_idle_minutes >= 0 && source.vm_idle_minutes <= 1440
 		? source.vm_idle_minutes
 		: VM_SETTING_DEFAULTS.vm_idle_minutes
-	settings.vm_network = ['off', 'allowlist'].includes(source.vm_network)
-		? source.vm_network
+	const requestedNetwork = source.vm_network === 'allowlist' ? 'wisp' : source.vm_network
+	settings.vm_network = ['off', 'wisp'].includes(requestedNetwork)
+		? requestedNetwork
 		: VM_SETTING_DEFAULTS.vm_network
 	settings.vm_wisp_url = typeof source.vm_wisp_url === 'string' ? source.vm_wisp_url : ''
-	settings.vm_network_allowlist = typeof source.vm_network_allowlist === 'string'
-		? source.vm_network_allowlist
-		: ''
 	if (!validVmNetwork(settings)) {
 		settings.vm_network = 'off'
 	}

@@ -87,7 +87,7 @@ namespace {
 		}
 	}
 
-	runVmSettingsTest('six VM defaults and legacy defaults', static function (): void {
+	runVmSettingsTest('five VM defaults and legacy defaults', static function (): void {
 		[, $service] = vmSettingsFixture();
 		$settings = $service->get('u');
 		$expected = [
@@ -96,7 +96,6 @@ namespace {
 			'vm_idle_minutes' => 10,
 			'vm_network' => 'off',
 			'vm_wisp_url' => '',
-			'vm_network_allowlist' => '',
 		];
 		foreach ($expected as $key => $value) {
 			checkVmSettings(array_key_exists($key, $settings), "missing $key");
@@ -107,30 +106,26 @@ namespace {
 		checkVmSettings($settings['max_tool_rounds'] === 3, 'legacy tool rounds default changed');
 	});
 
-	runVmSettingsTest('valid VM write normalizes and persists all six settings', static function (): void {
+	runVmSettingsTest('valid VM write normalizes and persists all five settings', static function (): void {
 		[$config, $service] = vmSettingsFixture();
 		$settings = $service->update('u', [
 			'vm_enabled' => true,
 			'vm_memory_mib' => 1024,
 			'vm_idle_minutes' => 0,
-			'vm_network' => 'allowlist',
+			'vm_network' => 'wisp',
 			'vm_wisp_url' => '  WSS://ExAmPle.COM.:8443/wisp?x=1  ',
-			'vm_network_allowlist' => "ExAmPle.COM.:443\r\napi.example.com:80",
 		]);
 
 		checkVmSettings($settings['vm_enabled'] === true, 'vm_enabled type/value mismatch');
 		checkVmSettings($settings['vm_memory_mib'] === 1024, 'vm_memory_mib type/value mismatch');
 		checkVmSettings($settings['vm_idle_minutes'] === 0, 'zero idle minutes not preserved');
-		checkVmSettings($settings['vm_network'] === 'allowlist', 'valid allowlist mode rejected');
+		checkVmSettings($settings['vm_network'] === 'wisp', 'valid WISP mode rejected');
 		checkVmSettings($settings['vm_wisp_url'] === 'wss://example.com:8443/wisp?x=1', 'WISP URL not normalized');
-		checkVmSettings(
-			$settings['vm_network_allowlist'] === "example.com:443\napi.example.com:80",
-			'allowlist not normalized'
-		);
+		checkVmSettings(!array_key_exists('vm_network_allowlist', $settings), 'retired rules were exposed');
 		checkVmSettings($config->values['vm_enabled'] === '1', 'boolean not serialized');
 		checkVmSettings($config->values['vm_memory_mib'] === '1024', 'memory not serialized');
 		checkVmSettings($config->values['vm_idle_minutes'] === '0', 'zero not serialized');
-		checkVmSettings(count($config->operations) === 6, 'unexpected write count');
+		checkVmSettings(count($config->operations) === 5, 'unexpected write count');
 	});
 
 	runVmSettingsTest('memory and idle boundaries', static function (): void {
@@ -151,7 +146,6 @@ namespace {
 			'vm_idle_minutes' => ['10', 1.5, -1, 1441, true, []],
 			'vm_network' => ['OFF', 'on', true, []],
 			'vm_wisp_url' => [false, 123, []],
-			'vm_network_allowlist' => [false, 123, []],
 		];
 		foreach ($cases as $key => $values) {
 			foreach ($values as $invalid) {
@@ -206,47 +200,16 @@ namespace {
 		checkVmSettings($settings['vm_wisp_url'] === 'wss://[::1]:443/wisp', 'IPv6 WISP endpoint changed');
 	});
 
-	runVmSettingsTest('allowlist rejects non-hostnames, IPs, wildcards and non-80/443 ports', static function (): void {
-		$invalid = [
-			'example.com',
-			'example.com:8080',
-			'example.com:080',
-			'example.com:443:80',
-			'127.0.0.1:443',
-			'127.1:80',
-			'2130706433:80',
-			'0x7f000001:80',
-			'[::1]:443',
-			'::1:443',
-			'*.example.com:443',
-			'.example.com:443',
-			"example.com:443\n*.foo:80",
-			'example .com:443',
-			'-bad.example:443',
-			'bad-.example:443',
-			'bad_example:443',
-			'example..com:443',
-			"example.com:443\n\nfoo.example:80",
-			'user@example.com:443',
-			'https://example.com:443',
-		];
-		foreach ($invalid as $allowlist) {
-			[$config, $service] = vmSettingsFixture();
-			expectVmSettingsBadRequest(static fn () => $service->update('u', ['vm_network_allowlist' => $allowlist]));
-			checkVmSettings($config->operations === [], "invalid allowlist wrote: $allowlist");
-		}
-	});
-
-	runVmSettingsTest('allowlist accepts exactly 100 rules and rejects 101', static function (): void {
-		$hundred = implode("\n", array_map(static fn (int $i): string => "host$i.example:443", range(1, 100)));
-		[, $service] = vmSettingsFixture();
-		$settings = $service->update('u', ['vm_network_allowlist' => $hundred]);
-		checkVmSettings(count(explode("\n", $settings['vm_network_allowlist'])) === 100, '100 rules rejected');
-
+	runVmSettingsTest('retired destination rules are ignored instead of validated or persisted', static function (): void {
 		[$config, $service] = vmSettingsFixture();
-		$hundredOne = $hundred . "\nhost101.example:443";
-		expectVmSettingsBadRequest(static fn () => $service->update('u', ['vm_network_allowlist' => $hundredOne]));
-		checkVmSettings($config->operations === [], '101 rules caused a write');
+		$settings = $service->update('u', [
+			'vm_network' => 'wisp',
+			'vm_wisp_url' => 'wss://wisp.example',
+			'vm_network_allowlist' => "not a rule\n127.0.0.1:22",
+		]);
+		checkVmSettings($settings['vm_network'] === 'wisp', 'WISP mode was rejected');
+		checkVmSettings(!array_key_exists('vm_network_allowlist', $settings), 'retired rules were returned');
+		checkVmSettings(!array_key_exists('vm_network_allowlist', $config->values), 'retired rules were written');
 	});
 
 	runVmSettingsTest('IDNA is normalized with intl and fails closed without it', static function (): void {
@@ -254,64 +217,48 @@ namespace {
 			&& defined('IDNA_NONTRANSITIONAL_TO_ASCII');
 		[$config, $service] = vmSettingsFixture();
 		if (!$hasIntl) {
-			expectVmSettingsBadRequest(static fn () => $service->update('u', ['vm_network_allowlist' => 'bücher.example:443']));
 			expectVmSettingsBadRequest(static fn () => $service->update('u', ['vm_wisp_url' => 'wss://bücher.example/wisp']));
 			checkVmSettings($config->operations === [], 'Unicode without intl caused a write');
 			return;
 		}
 
-		$settings = $service->update('u', [
-			'vm_network_allowlist' => 'BÜCHER.example.:443',
-			'vm_wisp_url' => 'wss://bücher.example/wisp',
-		]);
-		checkVmSettings($settings['vm_network_allowlist'] === 'xn--bcher-kva.example:443', 'IDNA allowlist mismatch');
+		$settings = $service->update('u', ['vm_wisp_url' => 'wss://bücher.example/wisp']);
 		checkVmSettings($settings['vm_wisp_url'] === 'wss://xn--bcher-kva.example/wisp', 'IDNA WISP mismatch');
-		$settings = $service->update('u', ['vm_network_allowlist' => 'ß.de:443']);
-		checkVmSettings($settings['vm_network_allowlist'] === 'xn--zca.de:443', 'transitional IDNA folding differs from the browser');
+		$settings = $service->update('u', ['vm_wisp_url' => 'wss://ß.de/wisp']);
+		checkVmSettings($settings['vm_wisp_url'] === 'wss://xn--zca.de/wisp', 'transitional IDNA folding differs from the browser');
 	});
 
-	runVmSettingsTest('cross-field allowlist validation is atomic in both directions', static function (): void {
+	runVmSettingsTest('WISP endpoint validation is atomic in both directions', static function (): void {
 		foreach ([
-			['vm_network' => 'allowlist'],
-			['vm_network' => 'allowlist', 'vm_wisp_url' => 'wss://wisp.example'],
-			['vm_network' => 'allowlist', 'vm_network_allowlist' => 'example.com:443'],
-			[
-				'vm_network' => 'allowlist',
-				'vm_wisp_url' => 'wss://wisp.example',
-				'vm_network_allowlist' => '',
-			],
+			['vm_network' => 'wisp'],
+			['vm_network' => 'wisp', 'vm_wisp_url' => ''],
 		] as $data) {
 			[$config, $service] = vmSettingsFixture();
 			$data['vm_enabled'] = true;
 			expectVmSettingsBadRequest(static fn () => $service->update('u', $data));
-			checkVmSettings($config->operations === [], 'incomplete allowlist caused a write');
-		}
-
-		foreach (['vm_wisp_url', 'vm_network_allowlist'] as $key) {
-			[$config, $service] = vmSettingsFixture();
-			$config->values = [
-				'vm_network' => 'allowlist',
-				'vm_wisp_url' => 'wss://wisp.example',
-				'vm_network_allowlist' => 'example.com:443',
-			];
-			expectVmSettingsBadRequest(static fn () => $service->update('u', [$key => '']));
-			checkVmSettings($config->operations === [], "clearing $key caused a partial write");
-			checkVmSettings($config->values[$key] !== '', "clearing $key changed stored data");
+			checkVmSettings($config->operations === [], 'incomplete WISP configuration caused a write');
 		}
 
 		[$config, $service] = vmSettingsFixture();
 		$config->values = [
-			'vm_network' => 'allowlist',
+			'vm_network' => 'wisp',
 			'vm_wisp_url' => 'wss://wisp.example',
-			'vm_network_allowlist' => 'example.com:443',
+		];
+		expectVmSettingsBadRequest(static fn () => $service->update('u', ['vm_wisp_url' => '']));
+		checkVmSettings($config->operations === [], 'clearing the WISP URL caused a partial write');
+		checkVmSettings($config->values['vm_wisp_url'] !== '', 'clearing the WISP URL changed stored data');
+
+		[$config, $service] = vmSettingsFixture();
+		$config->values = [
+			'vm_network' => 'wisp',
+			'vm_wisp_url' => 'wss://wisp.example',
 		];
 		$settings = $service->update('u', [
 			'vm_network' => 'off',
 			'vm_wisp_url' => '',
-			'vm_network_allowlist' => '',
 		]);
 		checkVmSettings($settings['vm_network'] === 'off', 'switching network off failed');
-		checkVmSettings(count($config->operations) === 3, 'switching off did not write all three values');
+		checkVmSettings(count($config->operations) === 2, 'switching off did not write both values');
 	});
 
 	runVmSettingsTest('corrupt stored scalars normalize to safe defaults without writes', static function (): void {
@@ -325,7 +272,6 @@ namespace {
 			['vm_idle_minutes', '0001', 10],
 			['vm_network', 'open', 'off'],
 			['vm_wisp_url', 'https://wisp.example', ''],
-			['vm_network_allowlist', "good.example:443\n127.0.0.1:80", ''],
 		];
 		foreach ($cases as [$key, $raw, $expected]) {
 			[$config, $service] = vmSettingsFixture();
@@ -338,19 +284,11 @@ namespace {
 
 	runVmSettingsTest('corrupt stored network combinations always fail closed', static function (): void {
 		$cases = [
-			['vm_network' => 'allowlist'],
-			['vm_network' => 'allowlist', 'vm_wisp_url' => 'wss://wisp.example'],
-			['vm_network' => 'allowlist', 'vm_network_allowlist' => 'example.com:443'],
-			[
-				'vm_network' => 'allowlist',
-				'vm_wisp_url' => 'wss://user@wisp.example',
-				'vm_network_allowlist' => 'example.com:443',
-			],
-			[
-				'vm_network' => 'allowlist',
-				'vm_wisp_url' => 'wss://wisp.example',
-				'vm_network_allowlist' => 'example.com:22',
-			],
+			['vm_network' => 'wisp'],
+			['vm_network' => 'wisp', 'vm_wisp_url' => ''],
+			['vm_network' => 'wisp', 'vm_wisp_url' => 'wss://user@wisp.example'],
+			['vm_network' => 'wisp', 'vm_wisp_url' => 'https://wisp.example'],
+			['vm_network' => 'open', 'vm_wisp_url' => 'wss://wisp.example'],
 		];
 		foreach ($cases as $values) {
 			[$config, $service] = vmSettingsFixture();
@@ -361,14 +299,22 @@ namespace {
 
 		[$config, $service] = vmSettingsFixture();
 		$config->values = [
-			'vm_network' => 'allowlist',
+			'vm_network' => 'wisp',
 			'vm_wisp_url' => 'WSS://WISP.EXAMPLE.:443/wisp',
-			'vm_network_allowlist' => 'EXAMPLE.COM.:443',
+			'vm_network_allowlist' => 'ignored.example:443',
 		];
 		$settings = $service->get('u');
-		checkVmSettings($settings['vm_network'] === 'allowlist', 'valid stored network was disabled');
+		checkVmSettings($settings['vm_network'] === 'wisp', 'valid stored network was disabled');
 		checkVmSettings($settings['vm_wisp_url'] === 'wss://wisp.example:443/wisp', 'stored WISP URL not normalized');
-		checkVmSettings($settings['vm_network_allowlist'] === 'example.com:443', 'stored allowlist not normalized');
+		checkVmSettings(!array_key_exists('vm_network_allowlist', $settings), 'retired rules were returned');
+
+		[$config, $service] = vmSettingsFixture();
+		$config->values = [
+			'vm_network' => 'allowlist',
+			'vm_wisp_url' => 'wss://wisp.example',
+			'vm_network_allowlist' => 'ignored.example:443',
+		];
+		checkVmSettings($service->get('u')['vm_network'] === 'wisp', 'legacy mode did not migrate to WISP');
 	});
 
 	runVmSettingsTest('manifest fields are not mutable settings and legacy normalization remains', static function (): void {

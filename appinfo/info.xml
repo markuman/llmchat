@@ -47,7 +47,7 @@ Features:
 * Optional release-4 Linux VM: a shared local workspace per Nextcloud user and browser,
   interactive terminal, exec/bash tools and Nextcloud file transfers following the profile's tool approval setting.
   The VM is disabled by default; disks and snapshots stay in this browser and are never synchronized
-  between devices. Networking is off by default and uses an explicit WISP host/port allowlist when enabled.
+  between devices. Networking is off by default; an optional WISP server decides which destinations are allowed.
 
 **Note:** API keys are stored encrypted on the server but are necessarily delivered to the browser,
 since that is where the request is made. Each user only ever sees their own key.

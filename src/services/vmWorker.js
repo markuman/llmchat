@@ -144,33 +144,17 @@ function normalizeFilePayload(payload, direction) {
 	return { ...normalized, overwrite: payload.overwrite, size: payload.size, sha256: payload.sha256, bytes: payload.bytes }
 }
 
-function validHost(host) {
-	if (typeof host !== 'string' || host.length > 253 || host !== host.toLowerCase() || host.endsWith('.')) { return false }
-	if (!host.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) { return false }
-	try {
-		const normalized = new URL(`http://${host}`).hostname
-		return normalized === host && !/^\d{1,3}(\.\d{1,3}){3}$/.test(normalized)
-	} catch {
-		return false
-	}
-}
-
 function networkSettings(payload) {
 	if (!MEMORY_SIZES.has(payload.memoryMiB)) { throw new Error('invalid vm memory size') }
-	if (!['off', 'allowlist'].includes(payload.network)) { throw new Error('invalid vm network mode') }
-	if (payload.network === 'off') { return { memoryMiB: payload.memoryMiB, network: 'off', allowed: new Set() } }
-	if (typeof payload.wispUrl !== 'string') { throw new Error('allowlist mode needs a wisp url') }
+	const requestedNetwork = payload.network
+	const network = requestedNetwork === 'allowlist' ? 'wisp' : requestedNetwork
+	if (!['off', 'wisp'].includes(network)) { throw new Error('invalid vm network mode') }
+	if (network === 'off') { return { memoryMiB: payload.memoryMiB, network: 'off' } }
+	if (typeof payload.wispUrl !== 'string' || payload.wispUrl === '') { throw new Error('wisp mode needs a wisp url') }
 	const wisp = new URL(payload.wispUrl)
 	if (wisp.protocol !== 'wss:' || wisp.username || wisp.password || wisp.hash) { throw new Error('invalid vm wisp url') }
-	if (!Array.isArray(payload.allowlist) || payload.allowlist.length === 0 || payload.allowlist.length > 100) {
-		throw new Error('allowlist mode needs between 1 and 100 rules')
-	}
-	const allowed = new Set()
-	for (const rule of payload.allowlist) {
-		if (!rule || !validHost(rule.host) || ![80, 443].includes(rule.port)) { throw new Error('invalid vm allowlist rule') }
-		allowed.add(`${rule.host}:${rule.port}`)
-	}
-	return { memoryMiB: payload.memoryMiB, network: 'allowlist', wispUrl: wisp.href, allowed }
+	// Destination policy belongs to the WISP server, not to this worker.
+	return { memoryMiB: payload.memoryMiB, network: 'wisp', wispUrl: wisp.href }
 }
 
 function validateManifest(manifest) {
@@ -557,11 +541,8 @@ export function createVmWorkerRuntime({
 
 	function makeNet() {
 		if (boot.settings.network === 'off') { return undefined }
-		const allowed = boot.settings.allowed
-		const backend = sdk.policyBackend(sdk.wispBackend(boot.settings.wispUrl), ({ transport, name, port }) => {
-			return transport === 'tcp' && (port === 80 || port === 443) && typeof name === 'string'
-				&& allowed.has(`${name.toLowerCase()}:${port}`)
-		}, { connectByName: true })
+		// The WISP server owns destination policy; no browser-side host/port filter.
+		const backend = sdk.wispBackend(boot.settings.wispUrl)
 		return new sdk.NetStack({ backend, mac: owner.mac })
 	}
 

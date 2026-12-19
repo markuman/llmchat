@@ -623,10 +623,10 @@ request is still prepared and authorized once by profile policy. MCP calls alway
   VM, not a replica. Deleting chats does not delete the VM disk or snapshots.
 * The guest contains real `python3`, `bash`, `jq` and `curl`. `cwd` is not a sandbox: the
   isolation boundary is the VM, which has no host mounts or Nextcloud credentials.
-* Networking is off unless you explicitly configure a WISP URL and exact `hostname:80` or
-  `hostname:443` allowlist rules. The WISP operator can see destination names, ports and
-  unencrypted HTTP traffic; TLS remains end-to-end in the guest. This is not general internet
-  access or a content filter.
+* Networking is off by default. If you explicitly configure a `wss://` WISP URL, guest traffic
+  goes through that server and the server decides which destinations are allowed; there is no
+  browser-side host/port allowlist. Only use a WISP server you trust. It can see destination
+  names, ports and unencrypted HTTP traffic; TLS remains end-to-end in the guest.
 * Snapshots can contain guest RAM, file contents, shell history and command arguments. They
   stay in the separate local snapshot database and are deleted only through the explicit VM
   data-deletion action. At 2048 MiB, RAM snapshots are disabled; idle stop preserves files only.

@@ -38,6 +38,7 @@ test('existing settings survive and every VM key receives its own default', () =
 	for (const [key, value] of Object.entries(VM_SETTING_DEFAULTS)) {
 		assert.equal(settings[key], value)
 	}
+	assert.equal(Object.hasOwn(settings, 'vm_network_allowlist'), false)
 })
 
 test('corrupt values normalize safely and invalid network never stays open', () => {
@@ -45,9 +46,8 @@ test('corrupt values normalize safely and invalid network never stays open', () 
 		vm_enabled: '1',
 		vm_memory_mib: '2048',
 		vm_idle_minutes: -1,
-		vm_network: 'allowlist',
+		vm_network: 'wisp',
 		vm_wisp_url: 'https://not-wss.invalid',
-		vm_network_allowlist: '',
 	})
 	assert.equal(settings.vm_enabled, false)
 	assert.equal(settings.vm_memory_mib, 512)
@@ -58,7 +58,8 @@ test('corrupt values normalize safely and invalid network never stays open', () 
 test('wisp csp origin follows effective network mode, not only the url string', () => {
 	const url = 'wss://wisp.invalid/socket'
 	assert.equal(vmWispOrigin({ vm_enabled: true, vm_network: 'off', vm_wisp_url: url }), '')
-	assert.equal(vmWispOrigin({ vm_enabled: false, vm_network: 'allowlist', vm_wisp_url: url }), '')
+	assert.equal(vmWispOrigin({ vm_enabled: false, vm_network: 'wisp', vm_wisp_url: url }), '')
+	assert.equal(vmWispOrigin({ vm_enabled: true, vm_network: 'wisp', vm_wisp_url: url }), 'wss://wisp.invalid')
 	assert.equal(vmWispOrigin({ vm_enabled: true, vm_network: 'allowlist', vm_wisp_url: url }), 'wss://wisp.invalid')
 })
 
@@ -68,9 +69,8 @@ test('returning to the loaded WISP origin clears the reload requirement', async 
 	const originB = 'wss://b.invalid/socket'
 	harness.settings = {
 		vm_enabled: true,
-		vm_network: 'allowlist',
+		vm_network: 'wisp',
 		vm_wisp_url: originA,
-		vm_network_allowlist: 'example.org:443',
 	}
 	const store = useConfigStore()
 	await store.saveSettings({ vm_wisp_url: originB })
@@ -79,19 +79,25 @@ test('returning to the loaded WISP origin clears the reload requirement', async 
 	assert.equal(store.vmReloadRequired, false)
 })
 
-test('a complete exact allowlist stays enabled while trick rules fail closed', () => {
+test('wisp needs only an endpoint; legacy rules are ignored and unknown modes fail closed', () => {
 	const valid = normalizeSettings({
+		vm_network: 'wisp',
+		vm_wisp_url: 'wss://wisp.invalid/socket',
+		vm_network_allowlist: 'example.org:443\n127.0.0.1:80',
+	})
+	assert.equal(valid.vm_network, 'wisp')
+	assert.equal(Object.hasOwn(valid, 'vm_network_allowlist'), false)
+
+	const legacy = normalizeSettings({
 		vm_network: 'allowlist',
 		vm_wisp_url: 'wss://wisp.invalid/socket',
-		vm_network_allowlist: 'example.org:443\nexample.net:80',
+		vm_network_allowlist: 'example.org:443',
 	})
-	assert.equal(valid.vm_network, 'allowlist')
-	for (const rule of ['127.0.0.1:443', '*.example.org:443', 'example.org:22', 'example.org:443\n']) {
-		const settings = normalizeSettings({
-			vm_network: 'allowlist',
-			vm_wisp_url: 'wss://wisp.invalid/socket',
-			vm_network_allowlist: rule,
-		})
-		assert.equal(settings.vm_network, 'off', rule)
+	assert.equal(legacy.vm_network, 'wisp')
+	assert.equal(Object.hasOwn(legacy, 'vm_network_allowlist'), false)
+
+	for (const network of ['open', 'ON', '', null]) {
+		assert.equal(normalizeSettings({ vm_network: network, vm_wisp_url: 'wss://wisp.invalid' }).vm_network, 'off')
 	}
+	assert.equal(normalizeSettings({ vm_network: 'wisp', vm_wisp_url: '' }).vm_network, 'off')
 })

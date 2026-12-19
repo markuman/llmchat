@@ -70,53 +70,6 @@ function smallString(value, name, { empty = false } = {}) {
 	return value
 }
 
-function hostname(value) {
-	if (typeof value !== 'string' || !value || value.includes('*') || value.includes(':') || /[\s/@#%\\]/.test(value)) {
-		throw new Error('invalid vm allowlist hostname')
-	}
-	const lower = value.toLowerCase().replace(/\.$/, '')
-	if (/^\d{1,3}(\.\d{1,3}){3}$/.test(lower)) { throw new Error('ip literals are not allowed in the vm allowlist') }
-	let ascii
-	try {
-		ascii = new URL(`http://${lower}`).hostname.toLowerCase()
-	} catch {
-		throw new Error('invalid vm allowlist hostname')
-	}
-	const labels = ascii.split('.')
-	if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ascii)) { throw new Error('ip literals are not allowed in the vm allowlist') }
-	if (ascii.length > 253 || labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
-		throw new Error('invalid vm allowlist hostname')
-	}
-	return ascii
-}
-
-function allowlist(value) {
-	let rules
-	if (Array.isArray(value)) {
-		rules = value.map((rule) => `${rule.host}:${rule.port}`)
-	} else {
-		if (typeof value !== 'string') { throw new Error('invalid vm allowlist') }
-		const input = value.trim()
-		rules = input === '' ? [] : input.split('\n')
-	}
-	if (rules.length > 100) { throw new Error('vm allowlist has more than 100 lines') }
-	const seen = new Set()
-	const normalized = []
-	for (const raw of rules) {
-		const line = String(raw).trim()
-		if (!line) { throw new Error('empty lines are not allowed in the vm allowlist') }
-		const match = /^([^:]+):(80|443)$/.exec(line)
-		if (!match) { throw new Error(`invalid vm allowlist rule: ${line}`) }
-		const rule = { host: hostname(match[1]), port: Number(match[2]) }
-		const key = `${rule.host}:${rule.port}`
-		if (!seen.has(key)) {
-			seen.add(key)
-			normalized.push(rule)
-		}
-	}
-	return normalized
-}
-
 function wispUrl(value) {
 	if (value === '' || value === undefined || value === null) { return '' }
 	if (typeof value !== 'string') { throw new Error('invalid vm wisp url') }
@@ -126,22 +79,23 @@ function wispUrl(value) {
 }
 
 /**
- * Strict runtime normalization; invalid allowlist mode never falls back to open net.
+ * Strict runtime normalization; invalid network modes never fall back to open net.
+ * The legacy allowlist mode is only a migration alias for WISP; its rules are ignored.
  *
  * @param input
  */
 export function normalizeVmSettings(input = {}) {
 	const memoryMiB = Number(input.vm_memory_mib ?? input.memoryMiB ?? 512)
 	const idleMinutes = Number(input.vm_idle_minutes ?? input.idleMinutes ?? 10)
-	const network = input.vm_network ?? input.network ?? 'off'
+	const requestedNetwork = input.vm_network ?? input.network ?? 'off'
+	const network = requestedNetwork === 'allowlist' ? 'wisp' : requestedNetwork
 	const enabled = (input.vm_enabled ?? input.enabled ?? false) === true
 	if (!VM_MEMORY_SIZES.includes(memoryMiB)) { throw new Error('invalid vm memory size') }
 	if (!Number.isInteger(idleMinutes) || idleMinutes < 0 || idleMinutes > 1440) { throw new Error('invalid vm idle timeout') }
-	if (!['off', 'allowlist'].includes(network)) { throw new Error('invalid vm network mode') }
+	if (!['off', 'wisp'].includes(network)) { throw new Error('invalid vm network mode') }
 	const wispUrlValue = wispUrl(input.vm_wisp_url ?? input.wispUrl ?? '')
-	const rules = allowlist(input.vm_network_allowlist ?? input.allowlist ?? '')
-	if (network === 'allowlist' && (!wispUrlValue || rules.length === 0)) {
-		throw new Error('allowlist mode needs a wss wisp url and at least one rule')
+	if (network === 'wisp' && !wispUrlValue) {
+		throw new Error('wisp mode needs a wss wisp url')
 	}
 	return {
 		enabled,
@@ -149,8 +103,6 @@ export function normalizeVmSettings(input = {}) {
 		idleMinutes,
 		network,
 		wispUrl: wispUrlValue,
-		allowlist: rules,
-		allowlistText: rules.map((rule) => `${rule.host}:${rule.port}`).join('\n'),
 	}
 }
 
@@ -532,7 +484,6 @@ export function createVmService(options = {}) {
 				memoryMiB: settings.memoryMiB,
 				network: settings.network,
 				wispUrl: settings.wispUrl,
-				allowlist: settings.allowlist,
 			},
 			image: vmImageFingerprint(manifest),
 		})
@@ -1007,7 +958,6 @@ export function createVmService(options = {}) {
 					memoryMiB: settings.memoryMiB,
 					network: settings.network,
 					wispUrl: settings.wispUrl,
-					allowlist: settings.allowlist,
 				},
 				manifest,
 				restoreIfPresent,
@@ -1038,7 +988,6 @@ export function createVmService(options = {}) {
 					memoryMiB: settings.memoryMiB,
 					network: settings.network,
 					wispUrl: settings.wispUrl,
-					allowlist: settings.allowlist,
 				},
 				manifest,
 				terminals: [...terminals.values()].map(publicTerminal),

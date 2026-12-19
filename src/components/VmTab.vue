@@ -44,12 +44,12 @@
 				<option value="off">
 					{{ t('llmchat', 'off') }}
 				</option>
-				<option value="allowlist">
-					{{ t('llmchat', 'host/port allowlist via WISP') }}
+				<option value="wisp">
+					{{ t('llmchat', 'via WISP (server decides destinations)') }}
 				</option>
 			</select>
 
-			<template v-if="form.network === 'allowlist'">
+			<template v-if="form.network === 'wisp'">
 				<label for="vm-wisp">{{ t('llmchat', 'WISP URL (wss://, without credentials)') }}</label>
 				<input
 					id="vm-wisp"
@@ -57,15 +57,8 @@
 					type="text"
 					required
 					placeholder="wss://wisp.example.org/">
-				<label for="vm-allowlist">{{ t('llmchat', 'Allowlist: one hostname:80 or hostname:443 per line') }}</label>
-				<textarea
-					id="vm-allowlist"
-					v-model="form.allowlist"
-					rows="5"
-					required
-					placeholder="example.org:443" />
 				<p class="vm-settings__hint">
-					{{ t('llmchat', 'Only exact TCP host/port pairs are routed. This is not general internet access or content filtering. The WISP operator sees target names, ports and unencrypted HTTP; TLS remains end-to-end in the guest.') }}
+					{{ t('llmchat', 'The WISP server decides which destinations are allowed. Only use a server you trust: it sees target names, ports and unencrypted HTTP traffic. TLS remains end-to-end in the guest.') }}
 				</p>
 			</template>
 
@@ -169,7 +162,6 @@ export default {
 				idle: 10,
 				network: 'off',
 				wispUrl: '',
-				allowlist: '',
 			},
 
 			memorySizes: [256, 512, 1024, 2048],
@@ -199,7 +191,6 @@ export default {
 				idle: settings.vm_idle_minutes ?? 10,
 				network: settings.vm_network ?? 'off',
 				wispUrl: settings.vm_wisp_url ?? '',
-				allowlist: settings.vm_network_allowlist ?? '',
 			}
 		},
 
@@ -212,7 +203,6 @@ export default {
 					vm_idle_minutes: this.form.idle,
 					vm_network: this.form.network,
 					vm_wisp_url: this.form.wispUrl,
-					vm_network_allowlist: this.form.allowlist,
 				})
 				this.readForm()
 				if (!await this.vm.initialize(this.chat.activeProfile)) {

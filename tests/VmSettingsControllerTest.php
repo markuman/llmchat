@@ -150,14 +150,13 @@ namespace {
 			vm_enabled: false,
 			vm_idle_minutes: 0,
 			vm_network: 'off',
-			vm_wisp_url: '',
-			vm_network_allowlist: ''
+			vm_wisp_url: ''
 		);
 		checkVmController($response->getStatus() === 200, 'valid update did not return 200');
 		checkVmController($config->values['vm_enabled'] === '0', 'false was filtered out');
 		checkVmController($config->values['vm_idle_minutes'] === '0', 'zero was filtered out');
 		checkVmController(array_key_exists('vm_wisp_url', $config->values), 'empty WISP URL was filtered out');
-		checkVmController(count($config->operations) === 5, 'unexpected write count');
+		checkVmController(count($config->operations) === 4, 'unexpected write count');
 	});
 
 	runVmControllerTest('invalid VM scalars and arrays become HTTP 400 without writes', static function (): void {
@@ -176,9 +175,9 @@ namespace {
 
 	runVmControllerTest('cross-field failures become HTTP 400 before valid sibling writes', static function (): void {
 		[$config, $controller] = vmControllerFixture();
-		$response = $controller->update(vm_enabled: true, vm_network: 'allowlist');
-		checkVmController($response->getStatus() === 400, 'incomplete allowlist did not return HTTP 400');
-		checkVmController($config->operations === [], 'incomplete allowlist caused a sibling write');
+		$response = $controller->update(vm_enabled: true, vm_network: 'wisp');
+		checkVmController($response->getStatus() === 400, 'incomplete WISP configuration did not return HTTP 400');
+		checkVmController($config->operations === [], 'incomplete WISP configuration caused a sibling write');
 	});
 
 	runVmControllerTest('legacy false values still pass through', static function (): void {

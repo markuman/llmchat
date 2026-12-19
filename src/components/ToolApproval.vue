@@ -54,8 +54,8 @@
 				<p class="approval__privacy">
 					{{ t('llmchat', 'The Nextcloud bridge can copy content in both directions, but only one authorized file at a time; it is not a mount or sync. There is no automatic synchronization with other devices.') }}
 				</p>
-				<p v-if="pending.vm?.network === 'allowlist'" class="approval__privacy">
-					{{ t('llmchat', 'With networking enabled, the WISP operator sees target names, ports and unencrypted HTTP traffic. TLS remains end-to-end in the guest; the allowlist is not content filtering.') }}
+				<p v-if="pending.vm?.network === 'wisp'" class="approval__privacy">
+					{{ t('llmchat', 'With networking enabled, the WISP server decides which destinations are allowed. Only use a server you trust: it sees target names, ports and unencrypted HTTP traffic. TLS remains end-to-end in the guest.') }}
 				</p>
 			</template>
 

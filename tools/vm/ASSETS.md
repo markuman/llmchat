@@ -32,8 +32,8 @@ sind mit dem erzeugten tarball und echten assets mindestens durchzuführen:
    ram-fallback, zehn parallele boots mit genau einem kernel;
 5. snapshot/commit-fehler, restore mit verändertem kernel/disk/device, 2048-mib-verhalten und
    kontrollierte neustarts ohne datenverlust;
-6. allowlist mit echten wisp-verbindungen: erlaubte host/ports, andere hosts/ports, ip-literale,
-   udp, leere regeln und csp-reload; half-close/reset gemäß `NETWORK.md`;
+6. echte WISP-verbindungen: server-seitige zielpolitik, csp-reload und half-close/reset gemäß
+   `NETWORK.md`; es gibt keine browser-seitige host/port-allowlist mehr;
 7. binär identische import/export-dateien, etag-konflikte, symlinks, `..`, nicht reguläre dateien,
    50-mib-grenze und abort ohne temporärdatei;
 8. boot-, exec-, snapshot- und restore-zeiten auf referenzhardware protokollieren. Zielwerte sind

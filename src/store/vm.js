@@ -392,7 +392,7 @@ function createAdapter(store, options, source) {
 
 export function canUseVm(state, profile) {
 	return Boolean(state.enabled && state.supported === true && state.ownership === 'owner'
-		&& !(state.network_status === 'allowlist' && state.reload_required)
+		&& !(state.network_status === 'wisp' && state.reload_required)
 		&& profile && Array.isArray(profile.enabled_tools) && profile.enabled_tools.includes('linux_vm'))
 }
 
@@ -571,7 +571,7 @@ export const useVmStore = defineStore('vm', {
 			if (state.supported !== true) {
 				deny(new VmPermissionError(state.support_reason || 'vm is unsupported'))
 			}
-			if (config.vmReloadRequired && config.settings.vm_network === 'allowlist') {
+			if (config.vmReloadRequired && config.settings.vm_network === 'wisp') {
 				deny(new VmRestartRequiredError('reload the page before using the new wisp origin'))
 			}
 			if (state.restart_required && !['vm_restart', 'vm_stop', 'vm_reset', 'vm_snapshot_info', 'vm_disk_info'].includes(name)) {
