@@ -247,7 +247,7 @@ class ArchiveTests(unittest.TestCase):
         value = {
             "manifest_version": 1, "diskformat": "r4", "disk_format": "r4",
             "kw-distro": "kwroot", "kw-image": "kwroot-1",
-            "migration": "none", "abi": 6, "abi_version": 6,
+            "migration": "none", "abi": 7, "abi_version": 7,
             "sdk_version": "sdk", "kernel_version": "kernel", "base_version": "base",
             "kernel": {**assets["kernel"], "sync_fix": {"js": True, "wasm": True, "smoke": True}},
             "image": {**assets["image"], "version": "1", "kw_distro": "kwroot", "kw_image": "kwroot-1"},
@@ -273,6 +273,12 @@ class ArchiveTests(unittest.TestCase):
         del without_history["initial_r4"]
         path.write_text(json.dumps(without_history))
         with self.assertRaisesRegex(ValueError, "initial_r4"):
+            manifest.verify_manifest(path)
+        path.write_text(json.dumps(value))
+        broken = json.loads(path.read_text())
+        broken["abi"] = broken["abi_version"] = 6
+        path.write_text(json.dumps(broken))
+        with self.assertRaisesRegex(ValueError, "unsupported abi"):
             manifest.verify_manifest(path)
         path.write_text(json.dumps(value))
         broken = json.loads(path.read_text())
@@ -343,7 +349,7 @@ class ArchiveTests(unittest.TestCase):
         (out / "notices").mkdir(parents=True)
         pin = manifest.inputs(TOOLS / "inputs.env")
         (source / "package.json").write_text(json.dumps({"version": pin["UNKERNEL_VERSION"]}))
-        (source / "include/kw_emu.h").write_text("#define KW_ABI_VERSION 6\n")
+        (source / "include/kw_emu.h").write_text("#define KW_ABI_VERSION 7\n")
         (source / "dist/unkernel.wasm").write_bytes(b"kernel")
         image = b"image"
         image_hash = hashlib.sha256(image).hexdigest()
@@ -351,7 +357,7 @@ class ArchiveTests(unittest.TestCase):
         (source / "vendor/build/distro/kwroot.erofs").write_bytes(image)
         (source / "vendor/build/distro/kwroot.id").write_text(image_id + "\n")
         (source / "vendor/build/distro/distros.json").write_text(json.dumps({
-            "abi": 6, "base": "base-test",
+            "abi": 7, "base": "base-test",
             "distros": [{"name": "kwroot", "file": "kwroot.erofs", "size": len(image),
                          "sha256": image_hash, "image": image_id}],
         }))

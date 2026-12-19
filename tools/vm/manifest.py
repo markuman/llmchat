@@ -18,6 +18,10 @@ from migration import CLIENT_MIGRATIONS, client_migration, load_manifest, migrat
 from release_check import tools_vm_secret
 
 
+# KW_ABI_VERSION of the pinned unkernel commit; never widen this implicitly.
+SUPPORTED_KW_ABI = 7
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -274,7 +278,7 @@ def verify_manifest(path):
     for key in ("diskformat", "kw-distro", "kw-image", "migration"):
         if not isinstance(manifest.get(key), str) or not manifest[key]:
             raise ValueError(f"manifest: missing {key}")
-    if manifest.get("abi") not in (6,):
+    if manifest.get("abi") != SUPPORTED_KW_ABI:
         raise ValueError(f"manifest: unsupported abi {manifest.get('abi')!r}")
     if manifest.get("manifest_version") != 1 or manifest.get("disk_format") != manifest["diskformat"] \
             or manifest.get("abi_version") != manifest["abi"]:
@@ -354,6 +358,8 @@ def build(args):
     if not match or int(match.group(1)) != distros.get("abi"):
         raise ValueError("kw abi mismatch")
     abi = int(match.group(1))
+    if abi != SUPPORTED_KW_ABI:
+        raise ValueError(f"unsupported kw abi {abi}; expected {SUPPORTED_KW_ABI}")
 
     kernel_source = source / "dist/unkernel.wasm"
     kernel_hash = sha256(kernel_source)
