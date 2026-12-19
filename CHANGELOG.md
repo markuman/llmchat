@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+## 4.0.2 – 2026-12-19
+
+### Fixed
+- The open VM terminal now also fills the available height. Its panel override has
+  sufficient CSS specificity to beat the former 320px/45vh height cap.
+
 ## 4.0.1 – 2026-12-19
 
 ### Fixed

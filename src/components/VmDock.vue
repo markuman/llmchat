@@ -472,7 +472,7 @@ export default {
 	min-height: 0;
 }
 
-.vm-dock--open .vm-dock__panel {
+.vm-dock.vm-dock--open .vm-dock__panel {
 	flex: 1 1 auto;
 	height: auto;
 	max-height: none;
@@ -651,7 +651,7 @@ export default {
 		display: none;
 	}
 
-	.vm-dock--open .vm-dock__panel {
+	.vm-dock.vm-dock--open .vm-dock__panel {
 		position: fixed;
 		inset: auto 0 0;
 		z-index: 10000;
