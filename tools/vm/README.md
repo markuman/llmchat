@@ -197,8 +197,9 @@ virglrenderer, die rezepte und für jedes paket das verzeichnis am exakten aport
 Es verwendet niemals bewegliches aports-`master`. `source_fetch.py` prüft lokale
 patched und remote-quellen gegen die checksummen im jeweiligen `APKBUILD`; nicht
 unterstützte quellen oder fehlgeschlagene prüfungen brechen den build ab, statt ein
-unvollständiges archiv als `complete` zu markieren. bei HTTP 404 darf zusätzlich der
-versionierte Alpine-distfiles-mirror liefern; dieselbe APKBUILD-checksumme bleibt
+unvollständiges archiv als `complete` zu markieren. bei HTTP 404 oder einem
+netzwerkfehler darf zusätzlich der versionierte Alpine-distfiles-mirror liefern;
+dieselbe APKBUILD-checksumme bleibt
 pflicht und die receipt nennt die tatsächlich verwendete URL. `source_fetch.py --check-only`
 prüft versionen, schemata, lokale dateien und checksummen-paare ohne remote-downloads.
 

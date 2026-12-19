@@ -19,6 +19,8 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
+import urllib.error
+import urllib.request
 
 sys.dont_write_bytecode = True
 TOOLS = Path(__file__).resolve().parent
@@ -27,6 +29,7 @@ import legal
 import manifest
 import migration
 import release_check
+import source_fetch
 
 
 PROJECT = TOOLS.parent.parent
@@ -1409,6 +1412,19 @@ class MetadataTests(unittest.TestCase):
                 receipt = json.loads((out / "receipt.json").read_text())
                 self.assertEqual(receipt["sources"][0]["origin"], f"{fallback}/remote.txt")
                 self.assertEqual(receipt["sources"][0]["entry"], f"remote.txt::{original}")
+
+                real_urlopen = urllib.request.urlopen
+
+                def timeout_original(request, timeout):
+                    if request.full_url == original:
+                        raise urllib.error.URLError("timed out")
+                    return real_urlopen(request, timeout=timeout)
+
+                direct = root / "direct.txt"
+                with mock.patch("urllib.request.urlopen", side_effect=timeout_original):
+                    actual = source_fetch.fetch(original, direct, "sha256", good, fallback)
+                self.assertEqual(actual, f"{fallback}/remote.txt")
+                self.assertEqual(direct.read_bytes(), payload)
 
                 (root / "APKBUILD").write_text(
                     "pkgver=1.0\npkgrel=0\n"

@@ -131,6 +131,11 @@ def fetch(url, target, algorithm, expected, distfiles_base=None):
             # ``current`` URL has moved on. The APKBUILD hash still decides.
             if error.code != 404 or index + 1 == len(candidates):
                 raise
+        except (urllib.error.URLError, TimeoutError):
+            # An unreachable upstream must not make an otherwise pinned
+            # source unreproducible; the fallback is verified identically.
+            if index + 1 == len(candidates):
+                raise
         finally:
             temporary.unlink(missing_ok=True)
     raise AssertionError("source fetch had no candidate")
@@ -153,7 +158,7 @@ def main(argv):
     parser.add_argument("--commit", required=True)
     parser.add_argument("--expect-version", required=True)
     parser.add_argument("--distfiles-base",
-                        help="Alpine distfiles base URL for checksummed HTTP-404 fallbacks")
+                        help="Alpine distfiles base URL for checksummed HTTP/network fallbacks")
     parser.add_argument("--check-only", action="store_true",
                         help="metadaten und lokale quellen prüfen, nichts herunterladen")
     args = parser.parse_args(argv[1:])
