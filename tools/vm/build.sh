@@ -50,6 +50,8 @@ if [[ ${VM_CLEAN:-0} == 1 ]]; then
 fi
 mkdir -p "$out" "$work"
 : > "$work/.llmchat-vm-work"
+mkdir -p "$work/home" "$work/xdg-cache" "$work/zig-global-cache"
+export HOME="$work/home" XDG_CACHE_HOME="$work/xdg-cache" ZIG_GLOBAL_CACHE_DIR="$work/zig-global-cache"
 rm -rf "$work/src" "$work/toolchain" "$work/tree-check"
 dl="$work/downloads"
 src_root="$work/src"

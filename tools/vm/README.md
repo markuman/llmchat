@@ -38,7 +38,8 @@ werden, ein symlink auf die andere ABI ist ungültig. Versionen der nicht zentra
 gepinnten host-tools (etwa meson, ninja und e2fsprogs) stehen in
 `manifest.build_host`; für einen bytevergleich müssen sie ebenfalls gleich sein.
 upstream-`git am` läuft im build mit `commit.gpgsign=false`; die globale
-git-konfiguration wird nicht verändert.
+git-konfiguration wird nicht verändert. home-, npm-/pnpm- und zig-caches liegen
+ebenfalls im work-verzeichnis statt im user-home.
 
 ## build-ablauf
 

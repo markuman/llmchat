@@ -1130,6 +1130,30 @@ class ImageBuildRecipeTests(unittest.TestCase):
             self.assertEqual(missing.returncode, 1)
             self.assertIn("previous manifest not found", missing.stderr)
 
+    def test_build_state_stays_inside_work_dir(self):
+        script = (TOOLS / "build.sh").read_text()
+        match = re.search(
+            r'(?m)^mkdir -p "\$work/home" "\$work/xdg-cache" "\$work/zig-global-cache"\n'
+            r'export HOME="\$work/home" XDG_CACHE_HOME="\$work/xdg-cache" '
+            r'ZIG_GLOBAL_CACHE_DIR="\$work/zig-global-cache"$',
+            script,
+        )
+        self.assertIsNotNone(match)
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary) / "work"
+            result = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c",
+                 f'work="$1"\n{match.group(0)}\nprintf "%s\\n" "$HOME" "$XDG_CACHE_HOME" "$ZIG_GLOBAL_CACHE_DIR"',
+                 "cache-test", str(work)],
+                text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [
+                str(work / "home"), str(work / "xdg-cache"), str(work / "zig-global-cache"),
+            ])
+            for name in ("home", "xdg-cache", "zig-global-cache"):
+                self.assertTrue((work / name).is_dir())
+
     def test_upstream_git_ignores_user_commit_signing(self):
         script = (TOOLS / "build.sh").read_text()
         exports = "\n".join(line for line in script.splitlines() if line.startswith("export GIT_CONFIG_"))
