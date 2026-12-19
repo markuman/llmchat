@@ -381,6 +381,34 @@ test('file preflight rebinds the approved generation after its lazy boot', async
 	assert.equal(vmHarness.calls.fileExecute[0].context.allowInitialBoot, false)
 })
 
+test('a committed export stays done when abort fires before the store result check', async () => {
+	const store = setupVmStore()
+	const profile = vmProfile('profile-model')
+	const controller = new AbortController()
+	const adapter = store.createModelAdapter({
+		profile,
+		chatId: 'chat-export',
+		operationId: 44,
+		signal: controller.signal,
+	})
+	const prepared = await adapter.prepare('vm_export_file', {
+		nc_path: 'new.bin',
+		workspace_path: '/workspace/new.bin',
+	})
+	vmHarness.vmFiles.execute = async (name, request, context) => {
+		vmHarness.calls.fileExecute.push({ name, request, context })
+		controller.abort()
+		return { ok: true, kind: name, size: 3, sha256: 'abc123' }
+	}
+
+	const result = await adapter.execute('vm_export_file', prepared.request)
+	assert.equal(result.ok, true)
+	assert.equal(controller.signal.aborted, true)
+	assert.deepEqual(store.activity.map((entry) => entry.status), ['running', 'done'])
+	assert.equal(store.activity.at(-1).kind, 'vm_export_file')
+	assert.equal(store.activity.at(-1).operationId, 44)
+})
+
 test('a failed adapter execution consumes its prepared entry', async () => {
 	const store = setupVmStore()
 	const profile = vmProfile('profile-model', ['linux_vm'])

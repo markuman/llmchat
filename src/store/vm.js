@@ -352,7 +352,9 @@ function createAdapter(store, options, source) {
 				const vmFiles = await import('../services/vmFiles.js')
 				result = await vmFiles.execute(name, entry.request, context)
 			}
-			throwIfAborted(signal)
+			// A confirmed Nextcloud PUT stays successful even if the chat signal
+			// fired while the queue was settling. The chat owner still sees abort.
+			if (name !== 'vm_export_file' || result?.ok !== true) { throwIfAborted(signal) }
 			store.addActivity({
 				source,
 				kind: name,
