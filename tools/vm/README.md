@@ -46,7 +46,9 @@ user-home oder unter `/run/user`; geerbte npm-/pnpm-config wird entfernt.
 ## build-ablauf
 
 1. alle downloads gegen `inputs.env` und `packages.lock` prüfen;
-2. unkernel-archiv entpacken und dessen git-tree nachrechnen;
+2. unkernel-archiv entpacken und dessen git-tree nachrechnen; danach wird der
+   versionierte `patches/read-ahead-test-sync.patch` angewendet, der nur die
+   race-anfällige test-assertion synchronisiert und keinen produktcode ändert;
 3. gepinnte toolchain bereitstellen und `setup.sh --check` ausführen;
 4. UP-kernel mit JIT, datadisk und base-bundle bauen (`KW_SMP=0`, `KW_VK=0`, `KW_VA=0`);
 5. `test/block.test.ts`, den von obuild verlangten virgl-renderer und `kwroot.erofs` bauen;

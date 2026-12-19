@@ -44,6 +44,7 @@ source_files=(
     manifest.py
     migration.py
     packages.lock
+    patches/read-ahead-test-sync.patch
     release_check.py
     smoke.mjs
     source_fetch.py

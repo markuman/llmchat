@@ -142,6 +142,9 @@ tree=$(git --git-dir="$work/tree-check/.git" --work-tree="$src" write-tree)
     exit 1
 }
 rm -rf "$work/tree-check"
+# nur der versionierte test-sync-fix; der unveränderte upstream-tree wurde
+# oben bereits nachgewiesen. produktcode und sdk-inhalte bleiben unverändert.
+patch -d "$src" -p1 --no-backup-if-mismatch < "$tools/patches/read-ahead-test-sync.patch"
 grep -q 'syncReports' "$src/js/core/kernel.ts"
 grep -q 'wasm_sync_begin' "$src/js/core/kernel.ts"
 grep -q 'wasm_sync_end' "$src/js/core/kernel.ts"

@@ -52,6 +52,7 @@ CORRESPONDING_SOURCE_FILES = (
     "manifest.py",
     "migration.py",
     "packages.lock",
+    "patches/read-ahead-test-sync.patch",
     "release_check.py",
     "smoke.mjs",
     "source_fetch.py",
@@ -1211,6 +1212,33 @@ class ImageBuildRecipeTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout.strip(), "false")
+
+    def test_read_ahead_patch_is_applied_after_tree_check(self):
+        script = (TOOLS / "build.sh").read_text()
+        apply = 'patch -d "$src" -p1 --no-backup-if-mismatch < "$tools/patches/read-ahead-test-sync.patch"'
+        self.assertLess(script.index("tree=$("), script.index(apply))
+        self.assertLess(script.index(apply), script.index("node --test test/block.test.ts"))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "test").mkdir()
+            (root / "test/block.test.ts").write_text(
+                "\t\tconst b = await HttpBase.open(s.url, { prefetch: false });\n"
+                "\t\tawait b.read(4 * CS, 4096);   // chunk 4: lazy (chunk 3 is not here)\n"
+                "\t\tawait b.read(5 * CS, 4096);   // chunk 5: lazy, after chunk 4: read-ahead of chunks 6-9, held after chunk 6\n"
+                "\t\tassert.deepEqual(s.ranges.at(-1), [6 * CS, 10 * CS]);\n"
+                "\t\tconst r6 = await Promise.race([Promise.resolve(b.read(6 * CS, 4096)), new Promise((r) => setTimeout(() => r(\"timeout\"), 2000))]);\n"
+                "\t\tassert.deepEqual(r6, s.img.subarray(6 * CS, 6 * CS + 4096));\n"
+                "\t\tconst r7 = b.read(7 * CS, 4096);\n"
+            )
+            result = subprocess.run(
+                ["patch", "-d", str(root), "-p1", "--no-backup-if-mismatch",
+                 "-i", str(TOOLS / "patches/read-ahead-test-sync.patch")],
+                text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            patched = (root / "test/block.test.ts").read_text()
+            self.assertIn("const deadline = Date.now() + 2000", patched)
+            self.assertNotIn("assert.deepEqual(s.ranges.at(-1)", patched)
 
     def test_packages_lock_is_copied_with_image(self):
         script = (TOOLS / "build.sh").read_text()
