@@ -105,12 +105,13 @@ def local_source_name(entry):
     return str(path)
 
 
-def fetch(url, target, algorithm, expected, distfiles_base=None):
+def fetch(url, target, algorithm, expected, distfiles_base=None, filename=None):
     candidates = [url]
     if distfiles_base:
-        filename = urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]
+        if filename is None:
+            filename = urllib.parse.unquote(urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1])
         if filename:
-            fallback = f"{distfiles_base.rstrip('/')}/{filename}"
+            fallback = f"{distfiles_base.rstrip('/')}/{urllib.parse.quote(filename, safe='')}"
             if fallback != url:
                 candidates.append(fallback)
     for index, candidate in enumerate(candidates):
@@ -259,9 +260,9 @@ def main(argv):
             if parsed.scheme in ("http", "https"):
                 name = source_name(entry, url)
                 target = out / name
-                origin = url
-                if not target.exists():
-                    origin = fetch(url, target, algorithm, expected, args.distfiles_base)
+                # Refresh remote files so the receipt always records the URL
+                # whose bytes were actually verified, including on reruns.
+                origin = fetch(url, target, algorithm, expected, args.distfiles_base, name)
             elif parsed.scheme:
                 raise ValueError(f"unsupported source scheme: {entry}")
             else:

@@ -37,10 +37,11 @@ muss eine passende compat-laufzeit etwa per `LD_LIBRARY_PATH` bereitgestellt
 werden, ein symlink auf die andere ABI ist ungültig. Versionen der nicht zentral
 gepinnten host-tools (etwa meson, ninja und e2fsprogs) stehen in
 `manifest.build_host`; für einen bytevergleich müssen sie ebenfalls gleich sein.
-upstream-`git am` läuft im build mit `commit.gpgsign=false`; die globale
-git-konfiguration wird nicht verändert. home-, npm-/pnpm- und zig-caches sowie
-`XDG_RUNTIME_DIR` liegen ebenfalls im work-verzeichnis statt im user-home
-oder unter `/run/user`.
+upstream-`git am` läuft im build mit `commit.gpgsign=false`; geerbte
+`GIT_CONFIG_PARAMETERS` sowie globale/systemweite git-config werden neutralisiert,
+die globale konfiguration selbst bleibt unverändert. home-, npm-/pnpm- und
+zig-caches sowie sämtliche XDG-verzeichnisse liegen im work-verzeichnis statt im
+user-home oder unter `/run/user`; geerbte npm-/pnpm-config wird entfernt.
 
 ## build-ablauf
 
@@ -109,7 +110,9 @@ beschrieben, ist dies keine sandbox gegen bereits gleichzeitig laufenden gast-co
 `manifest.json` enthält dateinamen, bytegrößen und sha256 für sdk, kernel, image,
 datadisk-template, notices und corresponding source sowie sdk-/kernel-/base-versionen,
 ABI, fingerprints, `kw-distro`, `kw-image`, `diskformat`/`disk_format: r4` und die
-migrationsart. `sdk_module` zeigt auf `sdk/<content-sha256>/web.mjs`; `sdk_files` listet
+migrationsart. die ABI ist auf `KW_ABI_VERSION 7` des gepinnten upstream-stands
+festgelegt; abweichende header-/distro-versionen brechen schon den build ab.
+`sdk_module` zeigt auf `sdk/<content-sha256>/web.mjs`; `sdk_files` listet
 jede datei genau dieses baums mit bytes und sha256, einschließlich relativer chunks und
 `new URL`-assets. Der volle 64-stellige verzeichnis-hash ist ein fortlaufender sha256
 über die sortierten einträge `relativer-pfad + NUL + roher datei-sha256`. Er ändert sich
@@ -199,8 +202,9 @@ patched und remote-quellen gegen die checksummen im jeweiligen `APKBUILD`; nicht
 unterstützte quellen oder fehlgeschlagene prüfungen brechen den build ab, statt ein
 unvollständiges archiv als `complete` zu markieren. bei HTTP 404 oder einem
 netzwerkfehler darf zusätzlich der versionierte Alpine-distfiles-mirror liefern;
-dieselbe APKBUILD-checksumme bleibt
-pflicht und die receipt nennt die tatsächlich verwendete URL. `source_fetch.py --check-only`
+dabei gilt der APKBUILD-quellname einschließlich eines `::`-alias. dieselbe
+APKBUILD-checksumme bleibt pflicht und die receipt nennt die tatsächlich verwendete
+URL; remote-dateien werden bei wiederholung erneut geladen. `source_fetch.py --check-only`
 prüft versionen, schemata, lokale dateien und checksummen-paare ohne remote-downloads.
 
 `corresponding-source.sh` kopiert ausschließlich die explizite allowlist seiner build-rezepte,

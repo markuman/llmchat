@@ -382,6 +382,21 @@ class ArchiveTests(unittest.TestCase):
                    "--tools-dir", str(TOOLS), "--work-dir", str(work), "--output-dir", str(out)]
         env = dict(os.environ)
         env.pop("VM_ALLOW_INITIAL_R4", None)
+        abi_command = command.copy()
+        abi_command[abi_command.index("--output-dir") + 1] = str(root / "abi-out")
+        distros_path = source / "vendor/build/distro/distros.json"
+        distros_value = json.loads(distros_path.read_text())
+        distros_value["abi"] = 6
+        distros_path.write_text(json.dumps(distros_value))
+        (source / "include/kw_emu.h").write_text("#define KW_ABI_VERSION 6\n")
+        abi = subprocess.run(abi_command, env=dict(env, VM_ALLOW_INITIAL_R4="1"),
+                             text=True, capture_output=True)
+        self.assertNotEqual(abi.returncode, 0)
+        self.assertIn("unsupported kw abi 6", abi.stderr)
+        self.assertFalse((root / "abi-out/manifest.json").exists())
+        distros_value["abi"] = 7
+        distros_path.write_text(json.dumps(distros_value))
+        (source / "include/kw_emu.h").write_text("#define KW_ABI_VERSION 7\n")
         denied = subprocess.run(command, env=env, text=True, capture_output=True)
         self.assertEqual(denied.returncode, 1)
         self.assertIn("VM_ALLOW_INITIAL_R4=1", denied.stderr)
@@ -1141,45 +1156,57 @@ class ImageBuildRecipeTests(unittest.TestCase):
 
     def test_build_state_stays_inside_work_dir(self):
         script = (TOOLS / "build.sh").read_text()
-        match = re.search(
-            r'(?ms)^mkdir -p "\$work/home".*?'
-            r'^export ZIG_GLOBAL_CACHE_DIR="\$work/zig-global-cache"$',
-            script,
-        )
-        self.assertIsNotNone(match)
+        start = script.index('mkdir -p "$work/home"')
+        end = script.index('rm -rf "$work/src"', start)
+        block = script[start:end]
         self.assertIn('--store-dir "$work/pnpm-store"', script)
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary) / "work"
+            env = dict(os.environ, NPM_CONFIG_USERCONFIG="/tmp/external-npmrc",
+                       PNPM_CONFIG_STORE_DIR="/tmp/external-store",
+                       npm_config_userconfig="/tmp/external-npmrc")
             result = subprocess.run(
                 ["bash", "-euo", "pipefail", "-c",
-                 f'work="$1"\n{match.group(0)}\n'
-                 'printf "%s\\n" "$HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" '
-                 '"$PNPM_HOME" "$ZIG_GLOBAL_CACHE_DIR"',
+                 f'work="$1"\n{block}\n'
+                 'printf "%s\\n" "$HOME" "$CURL_HOME" "$XDG_CACHE_HOME" '
+                 '"$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" '
+                 '"$XDG_RUNTIME_DIR" "$PNPM_HOME" "$ZIG_GLOBAL_CACHE_DIR" "$npm_config_cache"\n'
+                 'printf "npm=%s pnpm=%s lower=%s\\n" '
+                 '"${NPM_CONFIG_USERCONFIG+set}" "${PNPM_CONFIG_STORE_DIR+set}" '
+                 '"${npm_config_userconfig+set}"',
                  "cache-test", str(work)],
-                text=True, capture_output=True,
+                env=env, text=True, capture_output=True,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout.splitlines(), [
-                str(work / "home"), str(work / "xdg-cache"), str(work / "runtime"),
-                str(work / "pnpm-home"), str(work / "zig-global-cache"),
+                str(work / "home"), str(work / "home"), str(work / "xdg-cache"),
+                str(work / "xdg-config"), str(work / "xdg-data"), str(work / "xdg-state"),
+                str(work / "runtime"), str(work / "pnpm-home"),
+                str(work / "zig-global-cache"), str(work / "npm-cache"),
+                "npm= pnpm= lower=",
             ])
-            for name in ("home", "xdg-cache", "runtime", "pnpm-home", "pnpm-store", "zig-global-cache"):
+            for name in ("home", "xdg-cache", "xdg-config", "xdg-data", "xdg-state",
+                         "runtime", "pnpm-home", "pnpm-store", "zig-global-cache", "npm-cache"):
                 self.assertTrue((work / name).is_dir())
 
     def test_upstream_git_ignores_user_commit_signing(self):
         script = (TOOLS / "build.sh").read_text()
-        exports = "\n".join(line for line in script.splitlines() if line.startswith("export GIT_CONFIG_"))
-        self.assertIn("GIT_CONFIG_KEY_0=commit.gpgsign", exports)
-        self.assertIn("GIT_CONFIG_VALUE_0=false", exports)
+        isolation = "\n".join(line for line in script.splitlines()
+                              if line.startswith(("export GIT_CONFIG_", "unset GIT_CONFIG_")))
+        self.assertIn("GIT_CONFIG_KEY_0=commit.gpgsign", isolation)
+        self.assertIn("GIT_CONFIG_VALUE_0=false", isolation)
+        self.assertIn("GIT_CONFIG_GLOBAL=/dev/null", isolation)
+        self.assertLess(script.index("unset GIT_CONFIG_PARAMETERS"), script.index("git init"))
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
             (home / ".gitconfig").write_text("[commit]\n\tgpgsign = true\n")
-            env = dict(os.environ, HOME=str(home), GIT_CONFIG_NOSYSTEM="1")
-            for name in list(env):
-                if name.startswith("GIT_CONFIG_") and name != "GIT_CONFIG_NOSYSTEM":
-                    env.pop(name)
+            env = dict(os.environ, HOME=str(home), GIT_CONFIG_NOSYSTEM="0",
+                       GIT_CONFIG_GLOBAL=str(home / ".gitconfig"),
+                       GIT_CONFIG_PARAMETERS="'commit.gpgsign=true'",
+                       GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="commit.gpgsign",
+                       GIT_CONFIG_VALUE_0="true")
             result = subprocess.run(
-                ["bash", "-euo", "pipefail", "-c", exports + "\ngit config --get commit.gpgsign"],
+                ["bash", "-euo", "pipefail", "-c", isolation + "\ngit config --get commit.gpgsign"],
                 env=env, text=True, capture_output=True,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1393,20 +1420,20 @@ class MetadataTests(unittest.TestCase):
             www = root / "www"
             (www / "distfiles").mkdir(parents=True)
             payload = b"archived snapshot\x00\n"
-            (www / "distfiles/remote.txt").write_bytes(payload)
+            (www / "distfiles/alias.txt").write_bytes(payload)
             handler = functools.partial(QuietHandler, directory=str(www))
             server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
                 base = f"http://127.0.0.1:{server.server_port}"
-                original = f"{base}/current/remote.txt"
+                original = f"{base}/current/v1.2.1.tar.gz"
                 fallback = f"{base}/distfiles"
                 good = hashlib.sha256(payload).hexdigest()
                 (root / "APKBUILD").write_text(
                     "pkgver=1.0\npkgrel=0\n"
-                    f"source=\"remote.txt::{original}\"\n"
-                    f"sha256sums=\"{good}  remote.txt\"\n"
+                    f"source=\"alias.txt::{original}\"\n"
+                    f"sha256sums=\"{good}  alias.txt\"\n"
                 )
                 env = dict(os.environ, NO_PROXY="127.0.0.1,localhost")
                 out = root / "out"
@@ -1414,10 +1441,13 @@ class MetadataTests(unittest.TestCase):
                            str(out), "--origin", "demo", "--commit", "d" * 40,
                            "--expect-version", "1.0-r0", "--distfiles-base", fallback]
                 subprocess.run(command, check=True, env=env)
-                self.assertEqual((out / "remote.txt").read_bytes(), payload)
+                self.assertEqual((out / "alias.txt").read_bytes(), payload)
                 receipt = json.loads((out / "receipt.json").read_text())
-                self.assertEqual(receipt["sources"][0]["origin"], f"{fallback}/remote.txt")
-                self.assertEqual(receipt["sources"][0]["entry"], f"remote.txt::{original}")
+                self.assertEqual(receipt["sources"][0]["origin"], f"{fallback}/alias.txt")
+                self.assertEqual(receipt["sources"][0]["entry"], f"alias.txt::{original}")
+                subprocess.run(command, check=True, env=env)
+                rerun_receipt = json.loads((out / "receipt.json").read_text())
+                self.assertEqual(rerun_receipt["sources"][0]["origin"], f"{fallback}/alias.txt")
 
                 real_urlopen = urllib.request.urlopen
 
@@ -1428,22 +1458,22 @@ class MetadataTests(unittest.TestCase):
 
                 direct = root / "direct.txt"
                 with mock.patch("urllib.request.urlopen", side_effect=timeout_original):
-                    actual = source_fetch.fetch(original, direct, "sha256", good, fallback)
-                self.assertEqual(actual, f"{fallback}/remote.txt")
+                    actual = source_fetch.fetch(original, direct, "sha256", good, fallback, "alias.txt")
+                self.assertEqual(actual, f"{fallback}/alias.txt")
                 self.assertEqual(direct.read_bytes(), payload)
 
                 (root / "APKBUILD").write_text(
                     "pkgver=1.0\npkgrel=0\n"
-                    f"source=\"remote.txt::{original}\"\n"
-                    f"sha256sums=\"{'0' * 64}  remote.txt\"\n"
+                    f"source=\"alias.txt::{original}\"\n"
+                    f"sha256sums=\"{'0' * 64}  alias.txt\"\n"
                 )
                 bad = root / "bad"
                 command[3] = str(bad)
                 with self.assertRaises(subprocess.CalledProcessError):
                     subprocess.run(command, check=True, env=env,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                self.assertFalse((bad / "remote.txt").exists())
-                self.assertFalse((bad / "remote.txt.part").exists())
+                self.assertFalse((bad / "alias.txt").exists())
+                self.assertFalse((bad / "alias.txt.part").exists())
             finally:
                 server.shutdown()
                 server.server_close()

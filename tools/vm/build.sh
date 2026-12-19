@@ -9,6 +9,12 @@
 # ausgaben entstehen nur in WORK und dem leeren OUTPUT; nichts wird committed.
 set -euo pipefail
 
+# Upstream wendet patches mit git am an. User-/system-config und besonders
+# GIT_CONFIG_PARAMETERS dürfen den reproduzierbaren build nicht verändern.
+unset GIT_CONFIG_PARAMETERS
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false
+
 [[ $# -eq 1 ]] || { echo "usage: $0 OUTPUT_DIR" >&2; exit 2; }
 tools=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 project=$(cd "$tools/../.." && pwd)
@@ -50,12 +56,20 @@ if [[ ${VM_CLEAN:-0} == 1 ]]; then
 fi
 mkdir -p "$out" "$work"
 : > "$work/.llmchat-vm-work"
-mkdir -p "$work/home" "$work/xdg-cache" "$work/zig-global-cache" \
-    "$work/pnpm-home" "$work/pnpm-store" "$work/runtime"
+mkdir -p "$work/home" "$work/xdg-cache" "$work/xdg-config" "$work/xdg-data" \
+    "$work/xdg-state" "$work/zig-global-cache" "$work/pnpm-home" \
+    "$work/pnpm-store" "$work/runtime" "$work/npm-cache"
 chmod 700 "$work/runtime"
-export HOME="$work/home" PNPM_HOME="$work/pnpm-home"
-export XDG_CACHE_HOME="$work/xdg-cache" XDG_RUNTIME_DIR="$work/runtime"
-export ZIG_GLOBAL_CACHE_DIR="$work/zig-global-cache"
+while IFS='=' read -r name _; do
+    case "$name" in
+        NPM_CONFIG_*|npm_config_*|PNPM_CONFIG_*|pnpm_config_*) unset "$name" ;;
+    esac
+done < <(env)
+export HOME="$work/home" CURL_HOME="$work/home" PNPM_HOME="$work/pnpm-home"
+export XDG_CACHE_HOME="$work/xdg-cache" XDG_CONFIG_HOME="$work/xdg-config"
+export XDG_DATA_HOME="$work/xdg-data" XDG_STATE_HOME="$work/xdg-state"
+export XDG_RUNTIME_DIR="$work/runtime" ZIG_GLOBAL_CACHE_DIR="$work/zig-global-cache"
+export npm_config_cache="$work/npm-cache"
 rm -rf "$work/src" "$work/toolchain" "$work/tree-check"
 dl="$work/downloads"
 src_root="$work/src"
@@ -195,9 +209,6 @@ cp "$dl/emscripten-$EMSCRIPTEN_VERSION-linux.tar.xz" "$src/vendor/downloads/"
 cp "$dl"/kwroot-apks/*.apk "$src/vendor/downloads/kwroot-apks/"
 
 export LC_ALL=C LANG=C TZ=UTC PYTHONHASHSEED=0 ZERO_AR_DATE=1 PYTHONDONTWRITEBYTECODE=1
-# upstream wendet patches mit git am an; ein user-signing-agent darf den
-# reproduzierbaren build nicht abbrechen oder commits verändern.
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false
 export SOURCE_DATE_EPOCH KBUILD_BUILD_USER=unkernel KBUILD_BUILD_HOST=unkernel
 export KW_RELEASE=1 KW_SMP=0 KW_VK=0 KW_VA=0 KWEMU_JIT=1
 export KW_DISTRO_FORMATS=erofs KW_DISTRO_HINT=0
