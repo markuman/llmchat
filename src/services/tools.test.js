@@ -409,6 +409,37 @@ test('a committed export stays done when abort fires before the store result che
 	assert.equal(store.activity.at(-1).operationId, 44)
 })
 
+test('late abort still wins for import and exec results', async () => {
+	for (const name of ['vm_import_file', 'vm_exec', 'vm_bash']) {
+		const store = setupVmStore()
+		const controller = new AbortController()
+		const adapter = store.createModelAdapter({
+			profile: vmProfile('profile-model'),
+			signal: controller.signal,
+		})
+		const args = name === 'vm_import_file'
+			? { nc_path: 'Documents/a.bin', workspace_path: '/workspace/a.bin' }
+			: name === 'vm_exec' ? { command: 'true' } : { script: 'true' }
+		const prepared = await adapter.prepare(name, args)
+		const succeedAfterAbort = async () => {
+			controller.abort()
+			return { ok: true, kind: name, exit_code: 0, duration_ms: 1, cwd: '/workspace' }
+		}
+		if (name === 'vm_import_file') {
+			vmHarness.vmFiles.execute = succeedAfterAbort
+		} else {
+			vmHarness.service.execute = succeedAfterAbort
+		}
+
+		await assert.rejects(
+			adapter.execute(name, prepared.request),
+			(error) => error.name === 'AbortError',
+			name,
+		)
+		assert.deepEqual(store.activity.map((entry) => entry.status), ['running', 'aborted'], name)
+	}
+})
+
 test('a failed adapter execution consumes its prepared entry', async () => {
 	const store = setupVmStore()
 	const profile = vmProfile('profile-model', ['linux_vm'])
