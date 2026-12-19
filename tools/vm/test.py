@@ -1133,25 +1133,28 @@ class ImageBuildRecipeTests(unittest.TestCase):
     def test_build_state_stays_inside_work_dir(self):
         script = (TOOLS / "build.sh").read_text()
         match = re.search(
-            r'(?m)^mkdir -p "\$work/home" "\$work/xdg-cache" "\$work/zig-global-cache"\n'
-            r'export HOME="\$work/home" XDG_CACHE_HOME="\$work/xdg-cache" '
-            r'ZIG_GLOBAL_CACHE_DIR="\$work/zig-global-cache"$',
+            r'(?ms)^mkdir -p "\$work/home".*?'
+            r'^export ZIG_GLOBAL_CACHE_DIR="\$work/zig-global-cache"$',
             script,
         )
         self.assertIsNotNone(match)
+        self.assertIn('--store-dir "$work/pnpm-store"', script)
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary) / "work"
             result = subprocess.run(
                 ["bash", "-euo", "pipefail", "-c",
-                 f'work="$1"\n{match.group(0)}\nprintf "%s\\n" "$HOME" "$XDG_CACHE_HOME" "$ZIG_GLOBAL_CACHE_DIR"',
+                 f'work="$1"\n{match.group(0)}\n'
+                 'printf "%s\\n" "$HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" '
+                 '"$PNPM_HOME" "$ZIG_GLOBAL_CACHE_DIR"',
                  "cache-test", str(work)],
                 text=True, capture_output=True,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout.splitlines(), [
-                str(work / "home"), str(work / "xdg-cache"), str(work / "zig-global-cache"),
+                str(work / "home"), str(work / "xdg-cache"), str(work / "runtime"),
+                str(work / "pnpm-home"), str(work / "zig-global-cache"),
             ])
-            for name in ("home", "xdg-cache", "zig-global-cache"):
+            for name in ("home", "xdg-cache", "runtime", "pnpm-home", "pnpm-store", "zig-global-cache"):
                 self.assertTrue((work / name).is_dir())
 
     def test_upstream_git_ignores_user_commit_signing(self):

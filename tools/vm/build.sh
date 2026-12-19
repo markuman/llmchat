@@ -50,8 +50,12 @@ if [[ ${VM_CLEAN:-0} == 1 ]]; then
 fi
 mkdir -p "$out" "$work"
 : > "$work/.llmchat-vm-work"
-mkdir -p "$work/home" "$work/xdg-cache" "$work/zig-global-cache"
-export HOME="$work/home" XDG_CACHE_HOME="$work/xdg-cache" ZIG_GLOBAL_CACHE_DIR="$work/zig-global-cache"
+mkdir -p "$work/home" "$work/xdg-cache" "$work/zig-global-cache" \
+    "$work/pnpm-home" "$work/pnpm-store" "$work/runtime"
+chmod 700 "$work/runtime"
+export HOME="$work/home" PNPM_HOME="$work/pnpm-home"
+export XDG_CACHE_HOME="$work/xdg-cache" XDG_RUNTIME_DIR="$work/runtime"
+export ZIG_GLOBAL_CACHE_DIR="$work/zig-global-cache"
 rm -rf "$work/src" "$work/toolchain" "$work/tree-check"
 dl="$work/downloads"
 src_root="$work/src"
@@ -231,7 +235,7 @@ zig build -Dkwemu-jit=true -Dcpu=baseline
 kernel/build.sh kernel
 kernel/build.sh datadisk
 kernel/build.sh base
-pnpm install --frozen-lockfile --filter unkernel
+pnpm install --frozen-lockfile --filter unkernel --store-dir "$work/pnpm-store"
 node --test test/block.test.ts
 
 # virgl wird vom obuild-config zwingend verlangt, auch wenn die app kein gl nutzt.
