@@ -466,6 +466,18 @@ export default {
 	color: var(--color-main-text);
 }
 
+.vm-dock--open {
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 0;
+}
+
+.vm-dock--open .vm-dock__panel {
+	flex: 1 1 auto;
+	height: auto;
+	max-height: none;
+}
+
 .vm-dock__bar,
 .vm-dock__header,
 .vm-dock__controls,

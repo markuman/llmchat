@@ -604,6 +604,7 @@ export default {
 }
 
 .vm-terminal__view {
+	box-sizing: border-box;
 	padding: 6px;
 	outline: none;
 }

@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+## 4.0.1 – 2026-12-19
+
+### Fixed
+- The open Linux VM terminal now uses the full app content width and height instead of
+  sharing a horizontal flex row with the chat. Closing the dock restores the chat view.
+
 ## 4.0.0 – 2026-12-19
 
 ### Added

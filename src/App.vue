@@ -2,13 +2,15 @@
 	<NcContent appName="llmchat" :class="{ 'llm-compact': config.settings.compact_mode }">
 		<ChatNavigation @openManager="openManager" />
 
-		<NcAppContent>
-			<SetupHint v-if="!config.hasProfiles" @openManager="openManager(null)" />
-			<ChatView v-else />
-		</NcAppContent>
+		<NcAppContent class="llmchat-app-content">
+			<div class="llmchat-workspace">
+				<SetupHint v-if="!config.hasProfiles" v-show="!vm.terminal_open" @openManager="openManager(null)" />
+				<ChatView v-if="config.hasProfiles" v-show="!vm.terminal_open" />
 
-		<!-- exactly one cross-chat dock and exactly one mounted terminal -->
-		<VmDock @openManager="openManager('vm')" />
+				<!-- exactly one cross-chat dock and exactly one mounted terminal -->
+				<VmDock @openManager="openManager('vm')" />
+			</div>
+		</NcAppContent>
 
 		<ManagerModal
 			v-if="managerOpen"
@@ -34,6 +36,7 @@ import VmDock from './components/VmDock.vue'
 import { quotePath, relativeToHome } from './services/paths.js'
 import { useChatStore } from './store/chat.js'
 import { useConfigStore } from './store/config.js'
+import { useVmStore } from './store/vm.js'
 
 /** No prompt in a link may be longer than this. Nothing needs it to be. */
 const MAX_PROMPT_CHARS = 4000
@@ -107,6 +110,7 @@ export default {
 		return {
 			chat: useChatStore(),
 			config: useConfigStore(),
+			vm: useVmStore(),
 		}
 	},
 
@@ -132,3 +136,34 @@ export default {
 	},
 }
 </script>
+
+<style scoped>
+.llmchat-app-content {
+	flex: 1 1 0;
+	min-width: 0;
+}
+
+.llmchat-workspace {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.llmchat-workspace > :deep(.chat),
+.llmchat-workspace > :deep(.vm-dock),
+.llmchat-workspace > :deep(.setup-hint) {
+	width: 100%;
+	min-width: 0;
+}
+
+.llmchat-workspace > :deep(.chat) {
+	flex: 1 1 auto;
+	height: auto;
+	min-height: 0;
+}
+</style>
