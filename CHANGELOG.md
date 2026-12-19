@@ -5,7 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
-## 4.0.0 – 2026-12-18
+## 4.0.0 – 2026-12-19
 
 ### Added
 - **Release 4: local Linux VM.** An optional unkernel-based Alpine VM provides a shared
