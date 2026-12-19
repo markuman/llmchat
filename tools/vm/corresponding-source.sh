@@ -139,7 +139,8 @@ while IFS=$'\t' read -r name version origin commit license repo file sum extra; 
     git -C "$work/aports.git" archive "$commit" "$aports_repo/$origin" | tar -x -C "$out/aports"
     python3 "$tools/source_fetch.py" "$out/aports/$aports_repo/$origin/APKBUILD" \
         "$out/upstream/$origin" --origin "$origin" --commit "$commit" \
-        --expect-version "$version"
+        --expect-version "$version" \
+        --distfiles-base "https://distfiles.alpinelinux.org/distfiles/v${ALPINE_VERSION%.*}"
 done < "$packages"
 rm -rf "$work/aports.git"
 

@@ -1374,6 +1374,59 @@ class MetadataTests(unittest.TestCase):
                 server.server_close()
                 thread.join()
 
+    def test_remote_fetch_uses_checksummed_distfiles_fallback(self):
+        class QuietHandler(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            www = root / "www"
+            (www / "distfiles").mkdir(parents=True)
+            payload = b"archived snapshot\x00\n"
+            (www / "distfiles/remote.txt").write_bytes(payload)
+            handler = functools.partial(QuietHandler, directory=str(www))
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}"
+                original = f"{base}/current/remote.txt"
+                fallback = f"{base}/distfiles"
+                good = hashlib.sha256(payload).hexdigest()
+                (root / "APKBUILD").write_text(
+                    "pkgver=1.0\npkgrel=0\n"
+                    f"source=\"remote.txt::{original}\"\n"
+                    f"sha256sums=\"{good}  remote.txt\"\n"
+                )
+                env = dict(os.environ, NO_PROXY="127.0.0.1,localhost")
+                out = root / "out"
+                command = [sys.executable, str(TOOLS / "source_fetch.py"), str(root / "APKBUILD"),
+                           str(out), "--origin", "demo", "--commit", "d" * 40,
+                           "--expect-version", "1.0-r0", "--distfiles-base", fallback]
+                subprocess.run(command, check=True, env=env)
+                self.assertEqual((out / "remote.txt").read_bytes(), payload)
+                receipt = json.loads((out / "receipt.json").read_text())
+                self.assertEqual(receipt["sources"][0]["origin"], f"{fallback}/remote.txt")
+                self.assertEqual(receipt["sources"][0]["entry"], f"remote.txt::{original}")
+
+                (root / "APKBUILD").write_text(
+                    "pkgver=1.0\npkgrel=0\n"
+                    f"source=\"remote.txt::{original}\"\n"
+                    f"sha256sums=\"{'0' * 64}  remote.txt\"\n"
+                )
+                bad = root / "bad"
+                command[3] = str(bad)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    subprocess.run(command, check=True, env=env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.assertFalse((bad / "remote.txt").exists())
+                self.assertFalse((bad / "remote.txt.part").exists())
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join()
+
     def test_apkbuild_meta_package(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

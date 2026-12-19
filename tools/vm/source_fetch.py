@@ -10,6 +10,7 @@ import os
 from pathlib import Path, PurePosixPath
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -104,20 +105,35 @@ def local_source_name(entry):
     return str(path)
 
 
-def fetch(url, target, algorithm, expected):
-    temporary = target.with_name(target.name + ".part")
-    request = urllib.request.Request(url, headers={"User-Agent": "llmchat-vm-source-fetch/1"})
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response, open(temporary, "wb") as f:
-            if response.status != 200:
-                raise ValueError(f"{url}: http {response.status}")
-            shutil_copy(response, f)
-        actual = digest(temporary, algorithm)
-        if actual != expected.lower():
-            raise ValueError(f"{url}: {algorithm} mismatch: got {actual}, expected {expected}")
-        os.replace(temporary, target)
-    finally:
-        temporary.unlink(missing_ok=True)
+def fetch(url, target, algorithm, expected, distfiles_base=None):
+    candidates = [url]
+    if distfiles_base:
+        filename = urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]
+        if filename:
+            fallback = f"{distfiles_base.rstrip('/')}/{filename}"
+            if fallback != url:
+                candidates.append(fallback)
+    for index, candidate in enumerate(candidates):
+        temporary = target.with_name(target.name + ".part")
+        request = urllib.request.Request(candidate, headers={"User-Agent": "llmchat-vm-source-fetch/1"})
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response, open(temporary, "wb") as f:
+                if response.status != 200:
+                    raise ValueError(f"{candidate}: http {response.status}")
+                shutil_copy(response, f)
+            actual = digest(temporary, algorithm)
+            if actual != expected.lower():
+                raise ValueError(f"{candidate}: {algorithm} mismatch: got {actual}, expected {expected}")
+            os.replace(temporary, target)
+            return candidate
+        except urllib.error.HTTPError as error:
+            # Alpine's distfiles mirror retains snapshots whose upstream
+            # ``current`` URL has moved on. The APKBUILD hash still decides.
+            if error.code != 404 or index + 1 == len(candidates):
+                raise
+        finally:
+            temporary.unlink(missing_ok=True)
+    raise AssertionError("source fetch had no candidate")
 
 
 def shutil_copy(response, output):
@@ -136,6 +152,8 @@ def main(argv):
     parser.add_argument("--origin", required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--expect-version", required=True)
+    parser.add_argument("--distfiles-base",
+                        help="Alpine distfiles base URL for checksummed HTTP-404 fallbacks")
     parser.add_argument("--check-only", action="store_true",
                         help="metadaten und lokale quellen prüfen, nichts herunterladen")
     args = parser.parse_args(argv[1:])
@@ -236,9 +254,9 @@ def main(argv):
             if parsed.scheme in ("http", "https"):
                 name = source_name(entry, url)
                 target = out / name
-                if not target.exists():
-                    fetch(url, target, algorithm, expected)
                 origin = url
+                if not target.exists():
+                    origin = fetch(url, target, algorithm, expected, args.distfiles_base)
             elif parsed.scheme:
                 raise ValueError(f"unsupported source scheme: {entry}")
             else:
