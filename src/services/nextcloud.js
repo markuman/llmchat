@@ -532,14 +532,15 @@ function parseStatXml(xml) {
  * @param {object} [options] options
  * @param {AbortSignal} [options.signal] external abort signal
  * @param {number} [options.timeoutMs] request timeout
+ * @param {boolean} [options.allowRoot] allow the empty path for the home root
  * @return {Promise<object>} metadata, `{missing:true}`, or `{error}`
  */
-export async function statFile(path, { signal, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+export async function statFile(path, { signal, timeoutMs = REQUEST_TIMEOUT_MS, allowRoot = false } = {}) {
 	const target = davUrl(path)
 	if (target.error) {
 		return target
 	}
-	if (!target.clean) {
+	if (!target.clean && !allowRoot) {
 		return { error: 'a file path is required' }
 	}
 
@@ -898,10 +899,9 @@ export async function writeFile(path, bytes, {
 				headers: { 'OCS-APIRequest': 'false' },
 			})
 			fresh = head.ok ? etagOf(head) : null
-		} catch (error) {
-			if (isAbortFailure(error, signal)) {
-				throw error
-			}
+		} catch {
+			// The PUT already committed. A cancelled or failed metadata lookup
+			// must not turn that successful write into an abort or error.
 		}
 	}
 

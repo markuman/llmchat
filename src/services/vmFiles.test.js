@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { createHash, webcrypto } from 'node:crypto'
 import { registerHooks } from 'node:module'
 import { test } from 'node:test'
+import { createVmQueue } from './vmQueue.js'
 
 const asModule = (source) => `data:text/javascript;charset=utf-8,${encodeURIComponent(source)}`
 registerHooks({
@@ -62,12 +63,12 @@ function harness(options = {}) {
 			events.push('stat')
 			if (options.stat) {
 				const result = await options.stat(path, requestOptions)
-				if (result?.missing && path === 'Documents' && !options.missingParent) {
-					return { path, is_dir: true, size: null, etag: '"parent"', mime: null, permissions: 'RDNW' }
+				if (result?.missing && (path === 'Documents' || path === '') && !options.missingParent) {
+					return { path, is_dir: true, size: null, etag: '"parent"', mime: null, permissions: 'RGDNVCK' }
 				}
 				return result
 			}
-			return { path, is_dir: false, size: 3, etag: '"nc-old"', mime: 'application/octet-stream', permissions: 'RDNW' }
+			return { path, is_dir: false, size: 3, etag: '"nc-old"', mime: 'application/octet-stream', permissions: 'RGDNVW' }
 		},
 		async readFile(path, requestOptions) {
 			calls.read.push({ path, options: requestOptions })
@@ -163,6 +164,11 @@ function harness(options = {}) {
 				job.signal?.removeEventListener('abort', abort)
 			}
 		},
+	}
+	if (options.realQueue) {
+		const enqueue = service.enqueueFinite
+		const queue = createVmQueue({ run: (job, signal) => enqueue({ ...job, signal }) })
+		service.enqueueFinite = (job) => queue.add({ ...job, generation })
 	}
 	let nextId = 0
 	const bridge = createVmFiles({
@@ -270,40 +276,57 @@ test('prepare export handles a missing target and enforces overwrite/regular-fil
 	assert.equal(created.workspace_size, 3)
 	assert.equal(created.workspace_mtime_ns, '100')
 
-	statResult = { is_dir: false, size: 99, etag: '"old"', mime: 'text/plain' }
+	statResult = { is_dir: false, size: 99, etag: '"old"', mime: 'text/plain', permissions: 'RGDNVW' }
 	await assert.rejects(bridge.prepare('vm_export_file', args()), /overwrite is false/)
 	const replaced = await bridge.prepare('vm_export_file', args({ overwrite: true }))
 	assert.equal(replaced.nc_exists, true)
 	assert.equal(replaced.nc_size, 99)
 	assert.equal(replaced.nc_etag, '"old"')
 
-	statResult = { is_dir: true, size: null, etag: '"dir"', mime: null }
+	statResult = { is_dir: true, size: null, etag: '"dir"', mime: null, permissions: 'RGDNVCK' }
 	await assert.rejects(bridge.prepare('vm_export_file', args({ overwrite: true })), /regular file/)
 	await assert.rejects(bridge.prepare('vm_import_file', args()), /regular file/)
 	statResult = { missing: true }
 	await assert.rejects(bridge.prepare('vm_import_file', args()), /no such nextcloud file/)
-	statResult = { is_dir: false, size: VM_FILE_MAX_BYTES + 1, etag: '"huge"', mime: null }
+	statResult = { is_dir: false, size: VM_FILE_MAX_BYTES + 1, etag: '"huge"', mime: null, permissions: 'RGDNVW' }
 	await assert.rejects(bridge.prepare('vm_import_file', args()), /exceeds 50 MiB/)
-	statResult = { is_dir: false, size: 1, etag: null, mime: null }
+	statResult = { is_dir: false, size: 1, etag: null, mime: null, permissions: 'RGDNVW' }
 	await assert.rejects(bridge.prepare('vm_import_file', args()), /etag/)
 	assert.equal(calls.jobs.length, 0)
 	assert.equal(calls.read.length, 0)
 	assert.equal(calls.rpc.length, 0)
 })
 
-test('prepare enforces nextcloud read/write permissions including a new target parent', async () => {
-	const unreadable = harness({ stat: () => ({ is_dir: false, size: 3, etag: '"nc-old"', permissions: 'W' }) })
+test('prepare enforces real DAV read/write/create permissions including a new target parent', async () => {
+	const readOnlyShare = harness({
+		stat: () => ({ is_dir: false, size: 3, etag: '"nc-old"', permissions: 'GDN' }),
+	})
+	assert.equal((await readOnlyShare.bridge.prepare('vm_import_file', args())).nc_exists, true)
+	const unreadable = harness({ stat: () => ({ is_dir: false, size: 3, etag: '"nc-old"', permissions: 'RDNVW' }) })
 	await assert.rejects(unreadable.bridge.prepare('vm_import_file', args()), /not readable/)
-	const unwritable = harness({ stat: () => ({ is_dir: false, size: 3, etag: '"nc-old"', permissions: 'R' }) })
+	const unknownPermissions = harness({ stat: () => ({ is_dir: false, size: 3, etag: '"nc-old"' }) })
+	await assert.rejects(unknownPermissions.bridge.prepare('vm_import_file', args()), /not readable/)
+	const unwritable = harness({ stat: () => ({ is_dir: false, size: 3, etag: '"nc-old"', permissions: 'RGDNV' }) })
 	await assert.rejects(unwritable.bridge.prepare('vm_export_file', args({ overwrite: true })), /not writable/)
 	const readOnlyParent = harness({
 		stat: (path) => path === 'Documents'
-			? { is_dir: true, size: null, etag: '"parent"', permissions: 'R' }
+			? { is_dir: true, size: null, etag: '"parent"', permissions: 'RGDN' }
 			: { missing: true },
 	})
 	await assert.rejects(readOnlyParent.bridge.prepare('vm_export_file', args()), /parent directory is not writable/)
 	const missingParent = harness({ missingParent: true, stat: () => ({ missing: true }) })
 	await assert.rejects(missingParent.bridge.prepare('vm_export_file', args()), /parent directory does not exist/)
+})
+
+test('prepare export stats the home root when creating a root file', async () => {
+	const { bridge, calls } = harness({ stat: () => ({ missing: true }) })
+	const prepared = await bridge.prepare('vm_export_file', args({
+		nc_path: 'new.bin',
+		workspace_path: '/workspace/new.bin',
+	}))
+	assert.equal(prepared.nc_exists, false)
+	assert.deepEqual(calls.stat.map((call) => call.path), ['new.bin', ''])
+	assert.equal(calls.stat[1].options.allowRoot, true)
 })
 
 test('prepare propagates AbortError and still performs no guest access', async () => {
@@ -412,7 +435,7 @@ test('execute export runs stat/export/stat in one job before the confirmed-etag 
 	const exportBytes = bytes([0, 255, 4])
 	const controller = new AbortController()
 	const { bridge, calls, events, generation } = harness({
-		stat: (path) => ({ path, is_dir: false, size: 99, etag: '"destination-old"', mime: 'application/x-old' }),
+		stat: (path) => ({ path, is_dir: false, size: 99, etag: '"destination-old"', mime: 'application/x-old', permissions: 'RGDNVW' }),
 		rpc: (type, payload) => {
 			assert.equal(type, 'fileExport')
 			return {
@@ -537,6 +560,30 @@ test('execute export does not retry a 412 and does not swallow abort during writ
 	await assert.rejects(pending, { name: 'AbortError' })
 	assert.deepEqual(abortHarness.calls.rpc.map((call) => call.type), ['fileStat', 'fileExport', 'fileStat'])
 	assert.equal(abortHarness.calls.write.length, 1)
+})
+
+test('execute export returns a committed write when the real queue abort settles first', async () => {
+	const started = deferred()
+	const controller = new AbortController()
+	const { bridge, calls } = harness({
+		realQueue: true,
+		stat: () => ({ missing: true }),
+		write: (path, body, options) => new Promise((resolve) => {
+			started.resolve()
+			options.signal.addEventListener('abort', () => {
+				resolve({ path, size: body.byteLength, etag: '"committed"' })
+			}, { once: true })
+		}),
+	})
+	const prepared = await bridge.prepare('vm_export_file', args())
+	const pending = bridge.execute('vm_export_file', prepared, { signal: controller.signal })
+	await started.promise
+	controller.abort()
+	const result = await pending
+	assert.equal(result.ok, true)
+	assert.equal(result.etag, '"committed"')
+	assert.equal(result.size, 3)
+	assert.equal(calls.write.length, 1)
 })
 
 test('execute revalidates the exact prepared object and allocates a fresh requestId per job', async () => {

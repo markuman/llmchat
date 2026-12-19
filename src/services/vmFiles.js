@@ -44,7 +44,7 @@ function directionFor(kind) {
 }
 
 function hasPermission(stat, permission) {
-	return !stat.permissions || stat.permissions.includes(permission)
+	return typeof stat.permissions === 'string' && stat.permissions.includes(permission)
 }
 
 function parentPath(path) {
@@ -314,7 +314,7 @@ export function createVmFiles({
 		}
 		const exists = !stat.missing
 		if (exists && stat.is_dir) { throw new Error('exactly one regular file is allowed, not a directory') }
-		if (kind === 'vm_import_file' && !hasPermission(stat, 'R')) {
+		if (kind === 'vm_import_file' && !hasPermission(stat, 'G')) {
 			throw new Error('the nextcloud source is not readable')
 		}
 		if (kind === 'vm_export_file' && exists && !hasPermission(stat, 'W')) {
@@ -324,10 +324,10 @@ export function createVmFiles({
 			throw new Error('the nextcloud target exists and overwrite is false')
 		}
 		if (kind === 'vm_export_file' && !exists) {
-			const parent = await abortable(ncClient.statFile(parentPath(base.nc_path), { signal }), signal)
+			const parent = await abortable(ncClient.statFile(parentPath(base.nc_path), { signal, allowRoot: true }), signal)
 			if (parent?.error) { throw transferError(parent, 'could not stat the nextcloud parent directory') }
 			if (!parent || parent.missing || !parent.is_dir) { throw new Error('the nextcloud parent directory does not exist') }
-			if (!hasPermission(parent, 'W')) { throw new Error('the nextcloud parent directory is not writable') }
+			if (!hasPermission(parent, 'C')) { throw new Error('the nextcloud parent directory is not writable') }
 		}
 		const metadata = {
 			kind,
@@ -363,7 +363,8 @@ export function createVmFiles({
 		const requestId = allocateRequestId()
 		const profileId = profileIdFor(context)
 
-		return service.enqueueFinite({
+		let writeResult = null
+		const pending = service.enqueueFinite({
 			source: context.source ?? 'model',
 			kind,
 			request: approved,
@@ -471,28 +472,47 @@ export function createVmFiles({
 				const digest = await abortable(sha256(buffer, cryptoObject), signal)
 				if (transferred.sha256 !== digest) { throw new Error('vm export helper sha-256 mismatch') }
 				const mime = current.mime ?? 'application/octet-stream'
-				const written = await abortable(ncClient.writeFile(current.nc_path, buffer, {
+				// Keep the write promise: a queue abort must not hide a PUT that
+				// has already committed, and no signal check follows a successful write.
+				const write = ncClient.writeFile(current.nc_path, buffer, {
 					mime,
 					etag: current.nc_exists ? current.nc_etag : null,
 					signal,
-				}), signal)
-				if (written?.error) { throw transferError(written, `could not write ${current.nc_path}`) }
-				return {
-					ok: true,
-					kind,
-					direction: current.direction,
-					nc_path: current.nc_path,
-					workspace_path: current.workspace_path,
-					overwrite: current.overwrite,
-					size: buffer.byteLength,
-					sha256: digest,
-					etag: written.etag ?? null,
-					mime,
-					workspace_mtime_ns: current.workspace_mtime_ns,
-					generation,
-				}
+				})
+				writeResult = write.then((written) => {
+					if (written?.error) { throw transferError(written, `could not write ${current.nc_path}`) }
+					return {
+						ok: true,
+						kind,
+						direction: current.direction,
+						nc_path: current.nc_path,
+						workspace_path: current.workspace_path,
+						overwrite: current.overwrite,
+						size: buffer.byteLength,
+						sha256: digest,
+						etag: written.etag ?? null,
+						mime,
+						workspace_mtime_ns: current.workspace_mtime_ns,
+						generation,
+					}
+				})
+				return writeResult
 			},
 		})
+		try {
+			return await pending
+		} catch (error) {
+			// The queue settles a running caller immediately on abort. If the PUT
+			// nevertheless committed, its result wins over that earlier rejection.
+			if (error?.name === 'AbortError' && writeResult) {
+				try {
+					return await writeResult
+				} catch {
+					// The write did not commit; preserve the original abort.
+				}
+			}
+			throw error
+		}
 	}
 
 	return { prepare, execute }

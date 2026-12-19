@@ -3,6 +3,7 @@
 /* eslint @stylistic/max-statements-per-line: off */
 
 import assert from 'node:assert/strict'
+import { webcrypto } from 'node:crypto'
 import { registerHooks } from 'node:module'
 import { test } from 'node:test'
 
@@ -12,6 +13,9 @@ const asModule = (source) => `data:text/javascript;charset=utf-8,${encodeURIComp
 
 registerHooks({
 	resolve(specifier, context, nextResolve) {
+		if (context.parentURL?.endsWith('/src/services/vmFiles.js') && specifier === './vm.js') {
+			return { url: asModule('export const vmService = {}'), shortCircuit: true }
+		}
 		if (specifier === '@nextcloud/auth') {
 			return {
 				url: asModule(`
@@ -36,6 +40,7 @@ registerHooks({
 })
 
 const nc = await import('./nextcloud.js')
+const { createVmFiles } = await import('./vmFiles.js')
 
 function deferred() {
 	let resolve
@@ -65,7 +70,8 @@ function pendingFetch(started) {
 	})
 }
 
-function statXml({ directory = false, length = '123', etag = '&quot;abc&amp;123&quot;', mime = 'application/octet-stream' } = {}) {
+function statXml({ directory = false, length = '123', etag = '&quot;abc&amp;123&quot;', mime = 'application/octet-stream', permissions } = {}) {
+	const davPermissions = permissions ?? (directory ? 'RGDNVCK' : 'RGDNVW')
 	return `<?xml version="1.0"?>
 		<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
 			<d:response>
@@ -75,7 +81,7 @@ function statXml({ directory = false, length = '123', etag = '&quot;abc&amp;123&
 					<d:resourcetype>${directory ? '<d:collection/>' : ''}</d:resourcetype>
 					${directory ? '' : `<d:getcontentlength>${length}</d:getcontentlength>`}
 					<d:getetag>${etag}</d:getetag><d:getcontenttype>${mime}</d:getcontenttype>
-					<oc:permissions>RDNW</oc:permissions>
+					<oc:permissions>${davPermissions}</oc:permissions>
 				</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
 			</d:response>
 		</d:multistatus>`
@@ -103,7 +109,7 @@ test('statFile uses Depth:0 PROPFIND and parses the successful DAV propstat with
 		size: 123,
 		etag: '"abc&123"',
 		mime: 'application/octet-stream',
-		permissions: 'RDNW',
+		permissions: 'RGDNVW',
 	})
 })
 
@@ -123,7 +129,7 @@ test('statFile recognizes collections, missing files, bad XML and unsafe paths',
 		size: null,
 		etag: '"abc&123"',
 		mime: 'application/octet-stream',
-		permissions: 'RDNW',
+		permissions: 'RGDNVCK',
 	})
 	assert.deepEqual(await nc.statFile('missing.bin'), { missing: true, path: 'missing.bin' })
 	assert.match((await nc.statFile('bad.bin')).error, /invalid webdav response/)
@@ -132,6 +138,55 @@ test('statFile recognizes collections, missing files, bad XML and unsafe paths',
 	assert.match((await nc.statFile('../secret')).error, /must not contain/)
 	assert.match((await nc.statFile('')).error, /file path is required/)
 	assert.equal(calls.length, 5)
+})
+
+test('vm preflight uses the real statFile contract for read-only shares and the home root', async (t) => {
+	const calls = mockFetch(t, async (url) => {
+		if (url.endsWith('/Documents/raw.bin')) {
+			return new Response(statXml({ permissions: 'GDN' }), { status: 207 })
+		}
+		if (url.endsWith('/new.bin')) { return new Response(null, { status: 404 }) }
+		if (url.endsWith('/dav/files/alice')) {
+			return new Response(statXml({ directory: true }), { status: 207 })
+		}
+		throw new Error(`unexpected DAV url: ${url}`)
+	})
+	let nextId = 0
+	const bridge = createVmFiles({
+		nc,
+		service: {
+			async statFile(request) {
+				return {
+					ok: true,
+					requestId: request.requestId,
+					generation: 4,
+					profileId: request.profileId,
+					path: request.path,
+					size: 3,
+					mtime_ns: '100',
+				}
+			},
+		},
+		crypto: webcrypto,
+		randomUUID: () => `dav-${++nextId}`,
+	})
+	const imported = await bridge.prepare('vm_import_file', {
+		nc_path: 'Documents/raw.bin',
+		workspace_path: '/workspace/raw.bin',
+	})
+	assert.equal(imported.nc_exists, true)
+	assert.equal(imported.nc_size, 123)
+	const exported = await bridge.prepare('vm_export_file', {
+		nc_path: 'new.bin',
+		workspace_path: '/workspace/new.bin',
+	})
+	assert.equal(exported.nc_exists, false)
+	assert.equal(exported.workspace_size, 3)
+	assert.deepEqual(calls.map((call) => call.url), [
+		'https://cloud.example/remote.php/dav/files/alice/Documents/raw.bin',
+		'https://cloud.example/remote.php/dav/files/alice/new.bin',
+		'https://cloud.example/remote.php/dav/files/alice',
+	])
 })
 
 test('readFile sends If-Match and returns binary bytes plus the response etag', async (t) => {
@@ -233,7 +288,24 @@ test('writeFile falls back to HEAD for a missing response etag', async (t) => {
 	assert.deepEqual(calls.map((call) => call.options.method), ['PUT', 'HEAD'])
 })
 
-test('writeFile and writeText do not swallow external aborts', async (t) => {
+test('writeFile keeps a committed PUT successful when abort interrupts the HEAD', async (t) => {
+	const headStarted = deferred()
+	const pendingHead = pendingFetch(headStarted)
+	const calls = mockFetch(t, (url, options) => options.method === 'PUT'
+		? new Response(null, { status: 204 })
+		: pendingHead(url, options))
+	const controller = new AbortController()
+	const pending = nc.writeFile('raw.bin', new Uint8Array([1]), { signal: controller.signal })
+	const outcome = pending.then((value) => ({ value }), (error) => ({ error }))
+	await headStarted.promise
+	controller.abort()
+	assert.deepEqual(await outcome, {
+		value: { path: 'raw.bin', size: 1, etag: null },
+	})
+	assert.deepEqual(calls.map((call) => call.options.method), ['PUT', 'HEAD'])
+})
+
+test('writeFile and writeText do not swallow external aborts before the PUT completes', async (t) => {
 	const started = deferred()
 	mockFetch(t, pendingFetch(started))
 	const controller = new AbortController()
