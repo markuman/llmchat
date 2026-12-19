@@ -189,6 +189,9 @@ cp "$dl/emscripten-$EMSCRIPTEN_VERSION-linux.tar.xz" "$src/vendor/downloads/"
 cp "$dl"/kwroot-apks/*.apk "$src/vendor/downloads/kwroot-apks/"
 
 export LC_ALL=C LANG=C TZ=UTC PYTHONHASHSEED=0 ZERO_AR_DATE=1 PYTHONDONTWRITEBYTECODE=1
+# upstream wendet patches mit git am an; ein user-signing-agent darf den
+# reproduzierbaren build nicht abbrechen oder commits verändern.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false
 export SOURCE_DATE_EPOCH KBUILD_BUILD_USER=unkernel KBUILD_BUILD_HOST=unkernel
 export KW_RELEASE=1 KW_SMP=0 KW_VK=0 KW_VA=0 KWEMU_JIT=1
 export KW_DISTRO_FORMATS=erofs KW_DISTRO_HINT=0

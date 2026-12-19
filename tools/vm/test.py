@@ -1130,6 +1130,25 @@ class ImageBuildRecipeTests(unittest.TestCase):
             self.assertEqual(missing.returncode, 1)
             self.assertIn("previous manifest not found", missing.stderr)
 
+    def test_upstream_git_ignores_user_commit_signing(self):
+        script = (TOOLS / "build.sh").read_text()
+        exports = "\n".join(line for line in script.splitlines() if line.startswith("export GIT_CONFIG_"))
+        self.assertIn("GIT_CONFIG_KEY_0=commit.gpgsign", exports)
+        self.assertIn("GIT_CONFIG_VALUE_0=false", exports)
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            (home / ".gitconfig").write_text("[commit]\n\tgpgsign = true\n")
+            env = dict(os.environ, HOME=str(home), GIT_CONFIG_NOSYSTEM="1")
+            for name in list(env):
+                if name.startswith("GIT_CONFIG_") and name != "GIT_CONFIG_NOSYSTEM":
+                    env.pop(name)
+            result = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", exports + "\ngit config --get commit.gpgsign"],
+                env=env, text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.strip(), "false")
+
     def test_packages_lock_is_copied_with_image(self):
         script = (TOOLS / "build.sh").read_text()
         match = re.search(

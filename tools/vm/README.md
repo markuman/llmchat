@@ -31,9 +31,14 @@ voraussetzungen: linux x86_64 oder aarch64, netz und viel platz/Zeit (allein der
 LLVM-download ist etwa 2 GB; kernel-, LLVM- und quellarchive kommen dazu). Das script
 prüft die übrigen host-tools und lädt zig 0.16.0, node 24.20.0, pnpm 12.14.0,
 LLVM 22.1.8, Binaryen 133 und Emscripten 6.0.13 mit festem sha256. `bc` kommt aus
-einem gepinnten statischen busybox. Versionen der nicht zentral gepinnten host-tools
-(etwa meson, ninja und e2fsprogs) stehen in `manifest.build_host`; für einen
-bytevergleich müssen sie ebenfalls gleich sein.
+einem gepinnten statischen busybox. die LLVM-binärdatei benötigt zur laufzeit
+`libxml2.so.2` und dessen abhängigkeiten; auf systemen mit nur `libxml2.so.16`
+muss eine passende compat-laufzeit etwa per `LD_LIBRARY_PATH` bereitgestellt
+werden, ein symlink auf die andere ABI ist ungültig. Versionen der nicht zentral
+gepinnten host-tools (etwa meson, ninja und e2fsprogs) stehen in
+`manifest.build_host`; für einen bytevergleich müssen sie ebenfalls gleich sein.
+upstream-`git am` läuft im build mit `commit.gpgsign=false`; die globale
+git-konfiguration wird nicht verändert.
 
 ## build-ablauf
 
