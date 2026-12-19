@@ -230,14 +230,14 @@
 			<NcCheckboxRadioSwitch
 				:modelValue="form.enabled_tools.includes('linux_vm')"
 				@update:modelValue="toggleTool('linux_vm', $event)">
-				{{ t('llmchat', 'Linux VM — model execution and interactive terminal, every call asks first') }}
+				{{ t('llmchat', 'Linux VM — model execution and interactive terminal; approval follows the tool setting') }}
 			</NcCheckboxRadioSwitch>
 
 			<NcCheckboxRadioSwitch
 				:modelValue="form.enabled_tools.includes('nc_vm_bridge')"
 				:disabled="!form.enabled_tools.includes('linux_vm') && !form.enabled_tools.includes('nc_vm_bridge')"
 				@update:modelValue="toggleTool('nc_vm_bridge', $event)">
-				{{ t('llmchat', 'Nextcloud ↔ VM file bridge — additional right, one confirmed file at a time') }}
+				{{ t('llmchat', 'Nextcloud ↔ VM file bridge — additional right, one authorized file at a time') }}
 			</NcCheckboxRadioSwitch>
 			<p v-if="form.enabled_tools.includes('nc_vm_bridge') && !form.enabled_tools.includes('linux_vm')" class="form__hint">
 				{{ t('llmchat', 'The bridge right is ineffective without linux_vm.') }}
@@ -295,7 +295,7 @@
 					{{ t('llmchat', 'Ask before each tool call') }}
 				</NcCheckboxRadioSwitch>
 				<p class="form__hint">
-					{{ t('llmchat', 'Recommended. A fetched page can contain instructions aimed at the model, so this is where you see the resulting request before it goes out. Date/time and web search are never confirmed; MCP and all VM/bridge tools always are.') }}
+					{{ t('llmchat', 'Recommended. A fetched page can contain instructions aimed at the model, so this is where you see the resulting request before it goes out. Date/time and web search are never confirmed; MCP always is. VM and bridge tools follow this setting.') }}
 				</p>
 
 				<!--
@@ -491,7 +491,7 @@ export default {
 				this.t('llmchat', 'There is no automatic synchronization with other devices.'),
 			]
 			if (this.form.enabled_tools.includes('nc_vm_bridge')) {
-				hints.push(this.t('llmchat', 'The Nextcloud bridge can copy content in both directions, but only one explicitly approved file at a time; it is not a mount or sync.'))
+				hints.push(this.t('llmchat', 'The Nextcloud bridge can copy content in both directions, but only one authorized file at a time; it is not a mount or sync.'))
 			}
 			if (this.config.settings.vm_network === 'allowlist') {
 				hints.push(this.t('llmchat', 'With networking enabled, the WISP operator sees target names, ports and unencrypted HTTP traffic. TLS remains end-to-end in the guest; the allowlist is not content filtering.'))
@@ -510,7 +510,7 @@ export default {
 			// what matters is what ends up at the model, so name the most
 			// far-reaching consequence of the current selection
 			if (tools.includes('linux_vm') || tools.includes('nc_vm_bridge')) {
-				return `${base} ${this.t('llmchat', 'VM output and final answers go to the configured LLM. Every VM and bridge call requires separate approval; see the privacy notes above.')}`
+				return `${base} ${this.t('llmchat', 'VM output and final answers go to the configured LLM. VM and bridge calls follow the tool approval setting; see the privacy notes above.')}`
 			}
 			if (tools.includes('mcp')) {
 				return `${base} ${this.t('llmchat', 'MCP tool arguments go to the external server through this Nextcloud, and its answers to the model. Each server adds its tool descriptions to every request.')}`

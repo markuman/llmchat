@@ -69,11 +69,10 @@ export const APPROVAL_TOOLS = ['web_fetch', 'nc_read', 'mcp', 'linux_vm', 'nc_vm
  * Tools that ask even when the profile switched approval off (issue #11).
  *
  * An external MCP server is somebody else's code with somebody else's side
- * effects — a tool called `delete_branch` does what it says. Everything else
- * here is either read-only or talks to a host the user picked by hand, which
- * is what makes an "off" switch acceptable for them and not for this.
+ * effects — a tool called `delete_branch` does what it says. VM and bridge
+ * tools follow the profile's ordinary "ask before each tool call" setting.
  */
-export const MANDATORY_APPROVAL_TOOLS = ['mcp', 'linux_vm', 'nc_vm_bridge']
+export const MANDATORY_APPROVAL_TOOLS = ['mcp']
 
 const VM_FUNCTIONS = new Set(['vm_exec', 'vm_bash', 'vm_import_file', 'vm_export_file'])
 const FILE_VM_FUNCTIONS = new Set(['vm_import_file', 'vm_export_file'])
@@ -430,7 +429,7 @@ const DEFINITIONS = {
 			name: 'vm_exec',
 			description: 'Execute one program directly in the shared local Linux VM, without an implicit shell. '
 				+ 'The workspace is shared by all VM-authorized chats of this browser user. cwd is not a sandbox. '
-				+ 'Every call requires explicit user approval.',
+				+ 'Approval follows the profile\'s tool-call setting.',
 			parameters: {
 				type: 'object',
 				additionalProperties: false,
@@ -449,7 +448,7 @@ const DEFINITIONS = {
 		function: {
 			name: 'vm_bash',
 			description: 'Execute a complete bash script in the shared local Linux VM. '
-				+ 'The workspace is shared and cwd is not a sandbox. Every call requires explicit user approval.',
+				+ 'The workspace is shared and cwd is not a sandbox. Approval follows the profile\'s tool-call setting.',
 			parameters: {
 				type: 'object',
 				additionalProperties: false,
@@ -467,7 +466,7 @@ const DEFINITIONS = {
 		type: 'function',
 		function: {
 			name: 'vm_import_file',
-			description: 'Copy exactly one Nextcloud file into the shared VM workspace after individual approval. '
+			description: 'Copy exactly one Nextcloud file into the shared VM workspace; approval follows the profile\'s tool-call setting. '
 				+ 'This is not a mount or synchronization. Maximum 50 MiB; no directories or symlinks.',
 			parameters: {
 				type: 'object',
@@ -484,7 +483,7 @@ const DEFINITIONS = {
 		type: 'function',
 		function: {
 			name: 'vm_export_file',
-			description: 'Copy exactly one regular file from the shared VM workspace to Nextcloud after individual approval. '
+			description: 'Copy exactly one regular file from the shared VM workspace to Nextcloud; approval follows the profile\'s tool-call setting. '
 				+ 'This is not a mount or synchronization. Maximum 50 MiB; existing targets require overwrite=true and an ETag match.',
 			parameters: {
 				type: 'object',
@@ -586,7 +585,7 @@ export function needsApproval(functionName) {
  * Whether a call asks no matter what the profile says (issue #11).
  *
  * @param {string} functionName name from the tool call
- * @return {boolean} true for MCP tools
+ * @return {boolean} true for MCP tools; VM/bridge follows the profile setting
  */
 export function alwaysNeedsApproval(functionName) {
 	return MANDATORY_APPROVAL_TOOLS.includes(toolIdOf(functionName))
@@ -834,7 +833,7 @@ export async function prepareToolCall(call, options = {}) {
 	return { args: prepared.request, vm }
 }
 
-/** Mark the prepared request as approved. Only the chat approval path calls this. */
+/** Mark a prepared request as authorized by the user or by profile policy. */
 export function confirmToolCall(call) {
 	const prepared = preparedCalls.get(call)
 	if (prepared && VM_FUNCTIONS.has(prepared.name)) {
@@ -903,7 +902,7 @@ export async function executeTool(call, enabled = [], options = {}) {
 	}
 
 	if (VM_FUNCTIONS.has(name) && (prepared?.name !== name || prepared.confirmed !== true)) {
-		return fail(name, 'mandatory user approval is required')
+		return fail(name, 'tool call is not authorized')
 	}
 
 	if (id === 'mcp') {

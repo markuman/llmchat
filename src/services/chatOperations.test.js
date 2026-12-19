@@ -242,6 +242,7 @@ Object.assign(harness.handlers, {
 	archiveMarkdown: () => 'archived markdown',
 	archiveSlug: () => 'archive-slug',
 	alwaysNeedsApproval: () => false,
+	toolIdOf: () => null,
 	needsApproval: () => false,
 	confirmToolCall: () => {},
 	prepareToolCall: async () => {
@@ -264,6 +265,27 @@ function handlerModule(names) {
 }
 
 const stubSources = {
+	'./api.js': 'export const api = {}',
+	'./image.js': 'export const PROVIDER_MAX_BYTES = 1000; export const downscaleImage = async () => { throw new Error("unexpected image") }',
+	'./mcp.js': `export const isMcpFunction = () => false
+		export const describeFunction = () => null
+		export const callTool = async () => { throw new Error("unexpected mcp") }
+		export class McpAuthRequired extends Error {}`,
+	'./nextcloud.js': `export const MAX_TEXT_CHARS = 24000
+		export const MAX_IMAGE_BYTES = 1000
+		export const search = async () => ({})
+		export const listCollectives = async () => ({})
+		export const listPages = async () => ({})
+		export const readPage = async () => ({})
+		export const searchCollective = async () => ({})
+		export const listFiles = async () => ({})
+		export const readText = async () => ({})
+		export const readFile = async () => ({})`,
+	'./pdf.js': 'export const pdfPageToImage = async () => ({}); export const pdfToText = async () => ({})',
+	'./skills.js': 'export const checkSkillUrl = () => ({}); export const fetchForSkill = async () => ({})',
+	'@nextcloud/auth': 'export const getCurrentUser = () => ({ uid: "test-user" })',
+	'@nextcloud/axios': 'export default { post: async () => { throw new Error("unexpected axios") } }',
+	'@nextcloud/router': 'export const generateUrl = (path) => path; export const generateOcsUrl = (path) => path; export const generateRemoteUrl = (path) => path; export const linkTo = (app, path) => path',
 	'@nextcloud/dialogs': ['showError', 'showSuccess', 'showWarning'].map((name) => (
 		`export function ${name}(...args) { ${STATE}.notifications.push({ name: '${name}', args }) }`
 	)).join('\n'),
@@ -289,7 +311,7 @@ const stubSources = {
 	'../services/llm.js': handlerModule(['estimateTokens', 'generateTitle', 'splitThink', 'streamCompletion']),
 	'../services/mcp.js': `${handlerModule(['describeFunction', 'definitionsFor', 'invalidate'])}\nexport const MCP_OAUTH_CHANNEL = 'test-mcp-oauth'`,
 	'../services/memory.js': handlerModule(['messageText', 'parseMemoryCommand']),
-	'../services/tools.js': handlerModule(['alwaysNeedsApproval', 'confirmToolCall', 'executeTool', 'needsApproval', 'prepareToolCall', 'toolDefinitionsFor']),
+	'../services/tools.js': handlerModule(['alwaysNeedsApproval', 'confirmToolCall', 'executeTool', 'needsApproval', 'prepareToolCall', 'toolDefinitionsFor', 'toolIdOf']),
 	'./memory.js': `export function useMemoryStore() { return ${STATE}.memoryStore }`,
 	'./vm.js': `export function useVmStore() { return ${STATE}.vmStore }`,
 }
@@ -309,6 +331,7 @@ registerHooks({
 
 const { useChatStore } = await import('../store/chat.js')
 const { useConfigStore } = await import('../store/config.js')
+const actualTools = await import('./tools.js')
 
 function makeConnection(id) {
 	return { id: `connection-${id.toLowerCase()}`, base_url: `https://${id.toLowerCase()}.invalid/v1` }
@@ -688,6 +711,65 @@ test('a chat write already in flight is cleaned up after a concurrent delete', a
 	assert.equal(store.chats.some((chat) => chat.id === 'A'), false)
 	assert.equal(harness.persisted.chats.some((chat) => chat.id === 'A'), false)
 	assert.ok(harness.calls.deletedChats.filter((id) => id === 'A').length >= 2)
+})
+
+test('VM approval follows the profile setting without a separate mandatory dialog', async () => {
+	const names = ['alwaysNeedsApproval', 'toolIdOf', 'needsApproval', 'prepareToolCall', 'confirmToolCall', 'executeTool']
+	const saved = Object.fromEntries(names.map((name) => [name, harness.handlers[name]]))
+	try {
+		for (const name of names) {
+			harness.handlers[name] = actualTools[name]
+		}
+		const executed = []
+		const adapter = {
+			async prepare(name, args) {
+				return {
+					request: {
+						kind: name,
+						file: 'bash',
+						args: ['-c', args.script],
+						cwd: '/workspace',
+						input: '',
+						timeoutMs: 30000,
+					},
+					network: 'off',
+					queueLength: 0,
+					waiting: false,
+				}
+			},
+			async execute(name, request) {
+				executed.push({ name, request })
+				return { ok: true, exit_code: 0, duration_ms: 1, cwd: '/workspace' }
+			},
+		}
+		let dialogs = 0
+		const store = useChatStore()
+		store.requestApproval = async () => {
+			dialogs++
+			return false
+		}
+		const call = { id: 'vm-policy', function: { name: 'vm_bash', arguments: '{"script":"true"}' } }
+
+		assert.equal(await store.approveCall(call, false, { vm: adapter }), true)
+		const outcome = await actualTools.executeTool(call, ['linux_vm'], { vm: adapter })
+		assert.equal(JSON.parse(outcome.content).ok, true)
+		assert.equal(executed.length, 1)
+		assert.equal(executed[0].request.kind, 'vm_bash')
+		assert.equal(dialogs, 0)
+
+		const replay = await actualTools.executeTool(call, ['linux_vm'], { vm: adapter })
+		assert.match(replay.content, /tool call is not authorized/)
+		assert.equal(executed.length, 1, 'replay cannot execute a second time')
+
+		const denied = { id: 'vm-denied', function: { name: 'vm_bash', arguments: '{"script":"false"}' } }
+		assert.equal(await store.approveCall(denied, true, { vm: adapter }), false)
+		const deniedOutcome = await actualTools.executeTool(denied, ['linux_vm'], { vm: adapter })
+		assert.match(deniedOutcome.content, /tool call is not authorized/)
+		assert.equal(executed.length, 1, 'a denied dialog never executes')
+		assert.equal(dialogs, 1)
+	} finally {
+		Object.assign(harness.handlers, saved)
+	}
 })
 
 test('agent loop forwards operation flag and frozen context to the VM store', async () => {

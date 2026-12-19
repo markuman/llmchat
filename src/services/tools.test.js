@@ -174,12 +174,13 @@ test('vm definitions require effective VM and additional bridge permission', () 
 		['vm_exec', 'vm_bash', 'vm_import_file', 'vm_export_file'],
 	)
 	assert.deepEqual(toolDefinitionsFor(['nc_vm_bridge'], { vm: true, vmBridge: true }), [])
+	assert.deepEqual(MANDATORY_APPROVAL_TOOLS, ['mcp'])
 	for (const id of ['linux_vm', 'nc_vm_bridge']) {
 		assert.ok(APPROVAL_TOOLS.includes(id))
-		assert.ok(MANDATORY_APPROVAL_TOOLS.includes(id))
+		assert.equal(MANDATORY_APPROVAL_TOOLS.includes(id), false)
 	}
 	for (const name of ['vm_exec', 'vm_bash', 'vm_import_file', 'vm_export_file']) {
-		assert.equal(alwaysNeedsApproval(name), true)
+		assert.equal(alwaysNeedsApproval(name), false)
 	}
 })
 
@@ -223,7 +224,7 @@ test('the exact normalized request is approved, executed once and never replayed
 	assert.deepEqual(prepared.vm, { network: 'off', queueLength: 2, waiting: true })
 
 	const beforeApproval = await executeTool(toolCall, ['linux_vm'], { vm: adapter })
-	assert.match(beforeApproval.content, /mandatory user approval/)
+	assert.match(beforeApproval.content, /tool call is not authorized/)
 	assert.equal(executed.length, 0)
 
 	confirmToolCall(toolCall)
@@ -235,7 +236,7 @@ test('the exact normalized request is approved, executed once and never replayed
 	assert.match(outcome.summary, /vm_bash.*exit 0.*12 ms/)
 
 	const replay = await executeTool(toolCall, ['linux_vm'], { vm: adapter })
-	assert.match(replay.content, /mandatory user approval/)
+	assert.match(replay.content, /tool call is not authorized/)
 	assert.equal(executed.length, 1)
 })
 

@@ -613,9 +613,10 @@ those bytes to Nextcloud.
 ## 🐧 Optional Linux VM (release 4)
 
 The VM is **off by default**. Enable it in **Settings → Linux VM**, then grant `linux_vm`
-(and optionally `nc_vm_bridge`) to a profile. Every `vm_exec`, `vm_bash`, import and export
-requires its own approval, even when ordinary tool approval is disabled. The approved command
-or transfer is shown in full before anything executes.
+(and optionally `nc_vm_bridge`) to a profile. `vm_exec`, `vm_bash`, import and export follow
+the profile's **Ask before each tool call** setting. When that setting is enabled, the command
+or transfer is shown in full before anything executes; when it is disabled, the normalized
+request is still prepared and authorized once by profile policy. MCP calls always ask.
 
 * The workspace is local to this browser storage context for the logged-in Nextcloud user.
   All VM-authorized chats there share it; another browser profile or device gets an independent
@@ -672,7 +673,7 @@ them, while `make build` only builds the ordinary frontend.
 
 ## 🚫 Not in scope
 
-Audio/video/Office attachments · RAG · embeddings · MCP resources, prompts and sampling · writing to Nextcloud (except your memory file, explicit chat archives and individually approved VM file exports) · admin-managed shared keys · a server-side LLM · automatic VM synchronization between devices
+Audio/video/Office attachments · RAG · embeddings · MCP resources, prompts and sampling · writing to Nextcloud (except your memory file, explicit chat archives and VM file exports authorized by the profile's tool approval setting) · admin-managed shared keys · a server-side LLM · automatic VM synchronization between devices
 proxy · image generation · TTS/STT
 
 Left out on purpose, not forgotten. The server-side proxy in particular would undo the entire

@@ -52,7 +52,7 @@
 					{{ t('llmchat', 'stdout, stderr and model-written final answers go to the configured LLM backend. The interactive pty is independent of this finite queue.') }}
 				</p>
 				<p class="approval__privacy">
-					{{ t('llmchat', 'The Nextcloud bridge can copy content in both directions, but only one explicitly approved file at a time; it is not a mount or sync. There is no automatic synchronization with other devices.') }}
+					{{ t('llmchat', 'The Nextcloud bridge can copy content in both directions, but only one authorized file at a time; it is not a mount or sync. There is no automatic synchronization with other devices.') }}
 				</p>
 				<p v-if="pending.vm?.network === 'allowlist'" class="approval__privacy">
 					{{ t('llmchat', 'With networking enabled, the WISP operator sees target names, ports and unencrypted HTTP traffic. TLS remains end-to-end in the guest; the allowlist is not content filtering.') }}
@@ -123,8 +123,8 @@ export default {
 		intro() {
 			if (this.isVm) {
 				return FILE_TOOLS.has(this.pending.name)
-					? this.t('llmchat', 'The model wants to copy exactly one file between Nextcloud and the shared local VM workspace. Content is accessed only after this mandatory approval.')
-					: this.t('llmchat', 'The model wants to execute "{tool}" in the shared local Linux VM. Review the complete normalized request; approval is mandatory.', { tool: this.pending.name })
+					? this.t('llmchat', 'The model wants to copy exactly one file between Nextcloud and the shared local VM workspace. Content is accessed only after this approval.')
+					: this.t('llmchat', 'The model wants to execute "{tool}" in the shared local Linux VM. Review the complete normalized request before allowing it.', { tool: this.pending.name })
 			}
 			if (this.pending.mcp) {
 				return this.t('llmchat', 'The model wants to run "{tool}" on the MCP server "{server}". The arguments below are sent to that server, and its answer to the model.', {

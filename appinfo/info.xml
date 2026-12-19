@@ -45,7 +45,7 @@ Features:
 * "Delete all chats" clears this browser's history in one go; archived files are not touched
 * Profile export/import as JSON (never contains secrets)
 * Optional release-4 Linux VM: a shared local workspace per Nextcloud user and browser,
-  interactive terminal, mandatory-approval exec/bash tools and individual Nextcloud file transfers.
+  interactive terminal, exec/bash tools and Nextcloud file transfers following the profile's tool approval setting.
   The VM is disabled by default; disks and snapshots stay in this browser and are never synchronized
   between devices. Networking is off by default and uses an explicit WISP host/port allowlist when enabled.
 

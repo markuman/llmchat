@@ -10,6 +10,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
 ### Fixed
 - The open VM terminal now also fills the available height. Its panel override has
   sufficient CSS specificity to beat the former 320px/45vh height cap.
+- VM and Nextcloud bridge tool calls now follow the profile's ordinary
+  **Ask before each tool call** setting instead of requiring a separate mandatory
+  approval. MCP calls still always require approval.
 
 ## 4.0.1 – 2026-12-19
 
