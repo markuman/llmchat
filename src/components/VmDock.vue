@@ -467,6 +467,8 @@ export default {
 }
 
 .vm-dock--open {
+	display: flex;
+	flex-direction: column;
 	flex: 1 1 auto;
 	min-width: 0;
 	min-height: 0;
@@ -475,6 +477,7 @@ export default {
 .vm-dock.vm-dock--open .vm-dock__panel {
 	flex: 1 1 auto;
 	height: auto;
+	min-height: 0;
 	max-height: none;
 }
 

@@ -55,10 +55,37 @@ for file in LICENSE LICENSE-MIT THIRD-PARTY.md; do
 	[[ -f "$file" ]] || { echo "missing license file: $file" >&2; exit 1; }
 done
 
+# VM_ASSETS_FROM=DIR reuses the VM assets of a published release byte for byte
+# (migration stays 'none'). DIR holds that release's three files:
+# llmchat-X.tar.gz, llmchat-X-corresponding-source.tar.gz and
+# llmchat-X-corresponding-source-manifest.json, plus the unkernel-sdk-*.tgz that
+# the manifest lists (not part of the app tarball). No VM rebuild happens.
+reuse="${VM_ASSETS_FROM:-}"
+if [[ -n "$reuse" ]]; then
+	reuse="$(realpath -m "$reuse")"
+	reuse_app=( "$reuse"/"${APP_ID}"-*[0-9].tar.gz )
+	[[ ${#reuse_app[@]} -eq 1 && -f "${reuse_app[0]}" ]] || {
+		echo "VM_ASSETS_FROM needs exactly one ${APP_ID}-X.tar.gz in $reuse" >&2
+		exit 1
+	}
+	reuse_base="${reuse_app[0]%.tar.gz}"
+	for file in "$reuse_base-corresponding-source.tar.gz" "$reuse_base-corresponding-source-manifest.json"; do
+		[[ -f "$file" ]] || { echo "missing sidecar: $file" >&2; exit 1; }
+	done
+	case "$reuse" in
+		"${PWD}/assets"|"${PWD}/assets"/*|"${PWD}/${BUILD_DIR}"|"${PWD}/${BUILD_DIR}"/*)
+			echo "VM_ASSETS_FROM must be outside assets/ and ${BUILD_DIR}/; the release clean removes them" >&2
+			exit 1
+			;;
+	esac
+fi
+
 # Never invent migration history from the checkout. Clean removes assets/, so an
 # explicit previous manifest must be a saved file outside that generated tree.
 previous="${PREVIOUS_MANIFEST:-}"
-if [[ -f assets/vm/manifest.json && -z "$previous" ]]; then
+if [[ -n "$reuse" ]]; then
+	:
+elif [[ -f assets/vm/manifest.json && -z "$previous" ]]; then
 	echo "release rebuild with an existing VM manifest requires explicit PREVIOUS_MANIFEST=/path/to/saved-previous.json" >&2
 	exit 1
 fi
@@ -74,7 +101,7 @@ if [[ -n "$previous" ]]; then
 			exit 1
 			;;
 	esac
-elif [[ "${VM_ALLOW_INITIAL_R4:-0}" != 1 ]]; then
+elif [[ -z "$reuse" && "${VM_ALLOW_INITIAL_R4:-0}" != 1 ]]; then
 	echo "initial release requires VM_ALLOW_INITIAL_R4=1; updates require PREVIOUS_MANIFEST" >&2
 	exit 1
 fi
@@ -93,8 +120,23 @@ echo "==> testing"
 make --no-print-directory test
 echo "==> cleaning generated assets"
 make --no-print-directory clean
-echo "==> building pinned VM assets"
-if [[ -n "$previous" ]]; then
+if [[ -n "$reuse" ]]; then
+	echo "==> reusing VM assets from $(basename "${reuse_app[0]}")"
+	mkdir -p assets
+	tar -xzf "${reuse_app[0]}" -C assets --strip-components=2 "${APP_ID}/assets/vm"
+	cp "$reuse_base-corresponding-source.tar.gz" assets/vm/corresponding-source.tar.gz
+	cp "$reuse_base-corresponding-source-manifest.json" assets/vm/corresponding-source-manifest.json
+	# The SDK tgz is build metadata outside the app tarball (.deployignore), but
+	# manifest --verify hashes it, so it must be supplied alongside.
+	for file in "$reuse"/unkernel-sdk-*.tgz; do
+		[[ -f "$file" ]] && cp "$file" assets/vm/
+	done
+	[[ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["migration"])' assets/vm/manifest.json)" == none ]] || {
+		echo "reused VM manifest is not migration 'none'" >&2
+		exit 1
+	}
+elif [[ -n "$previous" ]]; then
+	echo "==> building pinned VM assets"
 	PREVIOUS_MANIFEST="$previous" make --no-print-directory vm-assets
 else
 	make --no-print-directory vm-assets

@@ -137,6 +137,11 @@ def fetch(url, target, algorithm, expected, distfiles_base=None, filename=None):
             # source unreproducible; the fallback is verified identically.
             if index + 1 == len(candidates):
                 raise
+        except ValueError:
+            # Bot walls (e.g. git.kernel.org) answer 200 with an empty or HTML
+            # body. Wrong bytes never pass; the fallback is verified identically.
+            if index + 1 == len(candidates):
+                raise
         finally:
             temporary.unlink(missing_ok=True)
     raise AssertionError("source fetch had no candidate")

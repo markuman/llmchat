@@ -5,6 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+## 4.0.3 – 2026-12-20
+
+### Fixed
+- The open VM terminal really fills the available height now: the open dock is a
+  flex column, so the panel's `flex: 1` actually applies (4.0.2 only lifted the cap).
+- VM source fetch falls back to the checksummed Alpine distfiles mirror when an
+  upstream answers 200 with wrong bytes (git.kernel.org bot wall), not only on 404
+  or network errors.
+
+### Changed
+- VM assets (SDK, kernel, image, notices, corresponding source) are unchanged from
+  4.0.2 and reused byte for byte; no VM migration. `build-release.sh` supports this
+  via `VM_ASSETS_FROM=DIR`.
+
 ## 4.0.2 – 2026-12-19
 
 ### Fixed

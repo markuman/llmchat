@@ -709,6 +709,15 @@ name, and the store requires that folder to be exactly the app id. The script pr
 conforming archive and checks the layout — one top level folder, `appinfo/info.xml` present, no
 `.git`.
 
+A frontend-only release can reuse the VM assets of the previous release byte for byte, so the VM
+migration stays `none` (a rebuild is not bit-reproducible yet and would need a migration):
+
+```bash
+# dir with llmchat-X.tar.gz, -corresponding-source.tar.gz, -corresponding-source-manifest.json
+# and the unkernel-sdk-*.tgz listed in assets/vm/manifest.json (hash-checked)
+VM_ASSETS_FROM=/path/to/previous-release ./build-release.sh --no-sign
+```
+
 **One-time setup:**
 
 1. Generate a key and CSR:

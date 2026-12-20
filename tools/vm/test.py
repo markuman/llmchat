@@ -1021,10 +1021,39 @@ esac
         env = dict(os.environ)
         env.pop("PREVIOUS_MANIFEST", None)
         env.pop("VM_ALLOW_INITIAL_R4", None)
+        env.pop("VM_ASSETS_FROM", None)
         env.update(extra_env or {})
         env["PATH"] = str(root / "bin") + os.pathsep + env["PATH"]
         return subprocess.run(["bash", "build-release.sh", "--no-sign"], cwd=root,
                               env=env, text=True, capture_output=True)
+
+    def test_release_reuses_previous_vm_assets_without_rebuild(self):
+        root = self.release_fixture(existing=True)
+        previous = root.parent / (root.name + "-previous")
+        self.addCleanup(shutil.rmtree, previous, True)
+        staging = previous / "stage/llmchat/assets/vm"
+        staging.mkdir(parents=True)
+
+        def pack(migration):
+            (staging / "manifest.json").write_text(json.dumps({"migration": migration}) + "\n")
+            (staging / "kernel.wasm").write_bytes(b"kernel")
+            with tarfile.open(previous / "llmchat-3.9.9.tar.gz", "w:gz") as tar:
+                tar.add(previous / "stage/llmchat", arcname="llmchat")
+
+        pack("none")
+        (previous / "llmchat-3.9.9-corresponding-source.tar.gz").write_bytes(b"source")
+        (previous / "llmchat-3.9.9-corresponding-source-manifest.json").write_text("{}\n")
+        result = self.run_release(root, {"VM_ASSETS_FROM": str(previous)})
+        calls = (root / "make-calls").read_text()
+        self.assertNotIn("vm-assets", calls, result.stderr)
+        self.assertIn("reusing VM assets from llmchat-3.9.9.tar.gz", result.stdout)
+        self.assertEqual((root / "assets/vm/kernel.wasm").read_bytes(), b"kernel")
+        self.assertEqual((root / "assets/vm/corresponding-source.tar.gz").read_bytes(), b"source")
+
+        pack("compatible")
+        denied = self.run_release(root, {"VM_ASSETS_FROM": str(previous)})
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn("not migration 'none'", denied.stderr)
 
     def test_release_requires_explicit_history_and_initial_opt_in(self):
         root = self.release_fixture()
@@ -1489,6 +1518,17 @@ class MetadataTests(unittest.TestCase):
                     actual = source_fetch.fetch(original, direct, "sha256", good, fallback, "alias.txt")
                 self.assertEqual(actual, f"{fallback}/alias.txt")
                 self.assertEqual(direct.read_bytes(), payload)
+
+                # bot wall: upstream answers 200 with wrong bytes
+                (www / "current").mkdir()
+                (www / "current/v1.2.1.tar.gz").write_bytes(b"")
+                walled = root / "walled.txt"
+                actual = source_fetch.fetch(original, walled, "sha256", good, fallback, "alias.txt")
+                self.assertEqual(actual, f"{fallback}/alias.txt")
+                self.assertEqual(walled.read_bytes(), payload)
+                with self.assertRaises(ValueError):
+                    source_fetch.fetch(original, root / "nofallback.txt", "sha256", good)
+                (www / "current/v1.2.1.tar.gz").unlink()
 
                 (root / "APKBUILD").write_text(
                     "pkgver=1.0\npkgrel=0\n"
