@@ -7,7 +7,9 @@
 			<Brain v-if="isNote" :size="16" />
 			<span class="message__role">{{ roleLabel }}</span>
 			<span v-if="message.model" class="message__model">{{ message.model }}</span>
-			<span v-if="message.aborted" class="message__flag">{{ t('llmchat', 'stopped') }}</span>
+			<span v-if="message.aborted" class="message__flag">
+				{{ message.interrupted ? t('llmchat', 'interrupted') : t('llmchat', 'stopped') }}
+			</span>
 
 			<div class="message__actions">
 				<NcButton
@@ -122,6 +124,14 @@
 
 			<!-- eslint-disable-next-line vue/no-v-html -- sanitised in services/markdown.js -->
 			<div v-else class="llm-markdown" v-html="html" />
+
+			<NcButton
+				v-if="canRegenerate && message.aborted && message.content"
+				class="message__continue"
+				:disabled="chat.generating"
+				@click="chat.continueAnswer()">
+				{{ t('llmchat', 'Continue') }}
+			</NcButton>
 
 			<!-- 3.0.0: what the recap did with this exchange -->
 			<div v-if="memoryStatus === 'dreaming'" class="message__memory message__memory--dreaming">
@@ -451,7 +461,11 @@ export default {
 	padding: 0 6px;
 	border-radius: var(--border-radius);
 	background-color: var(--color-warning);
-	color: var(--color-primary-text);
+	color: var(--color-warning-text);
+}
+
+.message__continue {
+	margin-top: 8px;
 }
 
 .message__actions {

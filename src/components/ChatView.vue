@@ -114,7 +114,8 @@ export default {
 		lastContent() {
 			const last = this.chat.messages[this.chat.messages.length - 1]
 
-			return last ? `${this.chat.messages.length}:${last.content.length}` : '0'
+			// `aborted` too: it adds a button below the text without changing it
+			return last ? `${this.chat.messages.length}:${last.content.length}:${last.aborted === true}` : '0'
 		},
 	},
 

@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { streamCompletion } from './llm.js'
+import { ERR_INTERRUPTED, streamCompletion } from './llm.js'
 
 const connection = {
 	base_url: 'https://api.mistral.ai/v1',
@@ -123,4 +123,45 @@ test('plain content and separate reasoning fields keep working', async (t) => {
 
 	assert.equal(result.content, 'antwort')
 	assert.equal(result.reasoning, 'gedanken')
+})
+
+/**
+ * @param {Error} error what the second read fails with
+ * @return {Response} stream that breaks after one delta
+ */
+function breakingResponse(error) {
+	let reads = 0
+	return new Response(new ReadableStream({
+		pull(controller) {
+			if (reads++ === 0) {
+				controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"half"}}]}\n\n'))
+			} else {
+				controller.error(error)
+			}
+		},
+	}), { status: 200 })
+}
+
+test('a connection lost mid-answer is reported as an interruption', async (t) => {
+	const cause = new TypeError('network error')
+	mockFetch(t, breakingResponse(cause))
+	const deltas = []
+
+	await assert.rejects(streamCompletion({
+		connection,
+		profile: profile(true),
+		messages: [{ role: 'user', content: 'hallo' }],
+		onDelta: (delta) => deltas.push(delta.content),
+	}), (error) => error.kind === ERR_INTERRUPTED && error.cause === cause)
+	assert.deepEqual(deltas, ['half'])
+})
+
+test('a manual stop mid-answer stays an AbortError', async (t) => {
+	mockFetch(t, breakingResponse(new DOMException('aborted', 'AbortError')))
+
+	await assert.rejects(streamCompletion({
+		connection,
+		profile: profile(true),
+		messages: [{ role: 'user', content: 'hallo' }],
+	}), { name: 'AbortError' })
 })

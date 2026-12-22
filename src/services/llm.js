@@ -13,6 +13,7 @@ export const ERR_CORS = 'cors'
 export const ERR_AUTH = 'auth'
 export const ERR_EMPTY_MODELS = 'empty_models'
 export const ERR_HTTP = 'http'
+export const ERR_INTERRUPTED = 'interrupted'
 export const ERR_UNKNOWN = 'unknown'
 
 export class LlmError extends Error {
@@ -358,6 +359,30 @@ function deltaOf(chunk) {
 }
 
 /**
+ * Reads the next piece of a running answer. Only the read itself is wrapped: a
+ * TypeError from here means the connection is gone (Android cuts it when the
+ * app is in the background), a TypeError from the parsing around it is a bug
+ * and has to stay visible as one.
+ *
+ * @param {ReadableStreamDefaultReader} reader body reader
+ * @return {Promise<{done: boolean, value: Uint8Array|undefined}>} next chunk
+ */
+async function readChunk(reader) {
+	try {
+		return await reader.read()
+	} catch (error) {
+		if (error?.name === 'AbortError') {
+			throw error
+		}
+		throw new LlmError(
+			ERR_INTERRUPTED,
+			t('llmchat', 'The connection was lost before the answer was complete.'),
+			{ cause: error },
+		)
+	}
+}
+
+/**
  * Streams a completion. Calls onDelta for every token and resolves with the
  * full result, including any tool calls the model requested.
  *
@@ -418,7 +443,7 @@ export async function streamCompletion({ connection, profile, messages, tools, o
 
 	try {
 		for (;;) {
-			const { done, value } = await reader.read()
+			const { done, value } = await readChunk(reader)
 			if (done) {
 				break
 			}

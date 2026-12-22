@@ -117,6 +117,10 @@ const MCP_UNUSABLE_STATES = {
 	needs_client_id: 'needs a client id',
 }
 
+/** Sent along when a cut-off answer is continued; never stored, never shown. */
+const CONTINUE_PROMPT = 'Your previous answer was cut off. Continue exactly where it stopped. '
+	+ 'Do not repeat anything and do not add an introduction.'
+
 export const useChatStore = defineStore('chat', {
 	state: () => ({
 		chats: [],
@@ -876,6 +880,35 @@ export const useChatStore = defineStore('chat', {
 		},
 
 		/**
+		 * Continues the last answer after a lost connection or a manual stop.
+		 * The new text is appended to the same message.
+		 *
+		 * Runs without tools: a tool round clears the text shown so far, which
+		 * here is the text to be saved. The results of earlier tool calls are
+		 * not part of the chat and therefore not available either.
+		 *
+		 * @return {Promise<boolean>} whether a completion was started
+		 */
+		async continueAnswer() {
+			const message = this.messages[this.messages.length - 1]
+			if (this.generating || this.operationId !== null || this.opening || !this.activeId
+				|| message?.role !== 'assistant' || !message.aborted || !message.content) {
+				return false
+			}
+
+			const context = this.beginOperation()
+			if (context.profile) {
+				context.profile = { ...context.profile, enabled_tools: [] }
+			}
+			this.complete(context, { resume: { ...message } }).catch((error) => {
+				if (this.isOperationCurrent(context) && this.activeId === context.chatId) {
+					this.error = error.message
+				}
+			})
+			return true
+		},
+
+		/**
 		 * Edits a user message and drops everything after it, then regenerates
 		 * ("edit & retry from here", spec §5). Attachments stay unless their ids
 		 * are explicitly removed from attachmentIds.
@@ -938,8 +971,12 @@ export const useChatStore = defineStore('chat', {
 			}
 		},
 
-		/** @param {object} context fixed operation context */
-		async complete(context) {
+		/**
+		 * @param {object} context fixed operation context
+		 * @param {object} [options] completion options
+		 * @param {object|null} [options.resume] cut-off answer to continue in place
+		 */
+		async complete(context, { resume = null } = {}) {
 			const config = useConfigStore()
 			const { profile, connection, chatId } = context
 
@@ -967,17 +1004,26 @@ export const useChatStore = defineStore('chat', {
 				this.error = null
 			}
 			const signal = context.signal
-			const placeholder = {
-				id: db.uid(),
-				chat_id: chatId,
-				role: 'assistant',
-				content: '',
-				reasoning: '',
-				model: profile.model,
-				ts: Date.now(),
-				pending: true,
+			const placeholder = resume
+				? { ...resume, model: profile.model, pending: true, aborted: undefined, interrupted: undefined }
+				: {
+						id: db.uid(),
+						chat_id: chatId,
+						role: 'assistant',
+						content: '',
+						reasoning: '',
+						model: profile.model,
+						ts: Date.now(),
+						pending: true,
+					}
+			if (resume) {
+				// Only in memory. The stored copy stays the cut-off answer until
+				// the new one is complete.
+				const index = context.messages.findIndex((message) => message.id === resume.id)
+				context.messages.splice(index, 1, placeholder)
+			} else {
+				context.messages.push(placeholder)
 			}
-			context.messages.push(placeholder)
 
 			const sourceMessages = context.messages
 				.filter((message) => !message.pending && isConversation(message))
@@ -987,9 +1033,14 @@ export const useChatStore = defineStore('chat', {
 			try {
 				// Only this main history gets attachments. Title, recap, compact and
 				// other side calls continue to receive plain text elsewhere.
-				const history = await toApiHistory(sourceMessages, context.attachments, {
-					vision: profile.vision === true,
-				})
+				const history = await toApiHistory(
+					resume ? [...sourceMessages, resume] : sourceMessages,
+					context.attachments,
+					{ vision: profile.vision === true },
+				)
+				if (resume) {
+					history.push({ role: 'user', content: CONTINUE_PROMPT })
+				}
 				if (!this.isOperationCurrent(context)) {
 					throw new DOMException('aborted', 'AbortError')
 				}
@@ -1016,7 +1067,7 @@ export const useChatStore = defineStore('chat', {
 				const target = context.messages.find((message) => message.id === placeholder.id)
 				const final = {
 					...placeholder,
-					content: split.content || result.content,
+					content: (resume?.content ?? '') + (split.content || result.content),
 					reasoning: [target?.reasoning ?? '', split.reasoning].filter(Boolean).join('\n').trim(),
 					tool_log: target?.tool_log?.length ? target.tool_log : undefined,
 					usage: result.usage ?? null,
@@ -1068,14 +1119,24 @@ export const useChatStore = defineStore('chat', {
 					if (!aborted && this.isOperationCurrent(context) && this.activeId === chatId) {
 						this.error = error.message
 					}
-				} else if (aborted && target?.content && index !== -1 && this.canWriteOperation(context)) {
-					// keep what already arrived, it is still useful. Re-find the
-					// index after the await: a transition may have changed the array.
-					const kept = { ...target, pending: false, aborted: true }
-					await db.putMessage(kept)
+				} else if (target?.content && index !== -1 && this.canWriteOperation(context)) {
+					// keep what already arrived, it is still useful — whether the
+					// user stopped it or the connection did. Re-find the index
+					// after the await: a transition may have changed the array.
+					const kept = { ...target, pending: false, aborted: true, interrupted: !aborted || undefined }
+					let failure = aborted ? null : error
+					try {
+						await db.putMessage(kept)
+					} catch (storageError) {
+						// still on screen, and the user learns that it is not stored
+						failure ??= storageError
+					}
 					const latestIndex = context.messages.findIndex((message) => message.id === placeholder.id)
 					if (latestIndex !== -1) {
 						context.messages.splice(latestIndex, 1, kept)
+					}
+					if (failure && this.canWriteOperation(context) && this.activeId === chatId) {
+						this.error = failure.message
 					}
 				} else {
 					if (index !== -1 && target?.pending) {

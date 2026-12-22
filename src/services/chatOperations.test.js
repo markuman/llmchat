@@ -71,12 +71,14 @@ function resetHarness() {
 		archive: null,
 		reads: new Map(),
 	}
-	harness.errors = { putChat: null, storage: null, completion: null, history: null }
+	harness.errors = { putMessage: null, putChat: null, storage: null, completion: null, history: null }
 	harness.readData = { messages: {}, attachments: {} }
 	harness.persisted = { messages: [], attachments: [], chats: [] }
 	harness.initialState = {}
 	harness.notifications = []
 	harness.completionContent = 'answer'
+	/** streamed before the completion resolves or throws */
+	harness.partial = ''
 	harness.generatedTitle = 'generated title'
 	harness.uidSerial = 0
 	harness.memoryStore = {
@@ -124,6 +126,9 @@ Object.assign(harness.handlers, {
 		harness.calls.finalWrites.push(stored)
 		if (harness.gates.finalWrite) {
 			await harness.gates.finalWrite.promise
+		}
+		if (harness.errors.putMessage) {
+			throw harness.errors.putMessage
 		}
 		harness.persisted.messages.push(stored)
 		return stored
@@ -212,6 +217,9 @@ Object.assign(harness.handlers, {
 		})
 		if (harness.gates.completion) {
 			await harness.gates.completion.promise
+		}
+		if (harness.partial) {
+			options.onDelta?.({ content: harness.partial, reasoning: '' })
 		}
 		if (harness.errors.completion) {
 			throw harness.errors.completion
@@ -810,4 +818,141 @@ test('agent loop forwards operation flag and frozen context to the VM store', as
 	assert.equal(harness.calls.toolDefinitions.length, 1)
 	assert.equal(harness.calls.toolDefinitions[0].options.vm, true)
 	assert.equal(harness.calls.toolDefinitions[0].options.vmBridge, true)
+})
+
+/** @return {Error} what streamCompletion throws when the connection drops */
+function lostConnection() {
+	return Object.assign(new Error('connection lost'), { name: 'LlmError', kind: 'interrupted' })
+}
+
+/**
+ * @param {object} store chat store
+ * @param {object} [patch] fields of the cut-off answer
+ * @return {object} the cut-off answer, last in chat A
+ */
+function cutOffLastAnswer(store, patch = {}) {
+	const message = { ...makeMessage('a-assistant', 'A', 'first half ', 'assistant'), reasoning: '', aborted: true, interrupted: true, ...patch }
+	store.messages.splice(store.messages.length - 1, 1, message)
+	return message
+}
+
+test('a lost connection keeps the partial answer', async () => {
+	const { store } = setupStore()
+	const before = store.messages.length
+	harness.partial = 'first half '
+	harness.errors.completion = lostConnection()
+	await store.complete(store.beginOperation())
+
+	assert.equal(store.messages.length, before + 1)
+	const kept = plain(store.messages.at(-1))
+	assert.equal(kept.content, 'first half ')
+	assert.equal(kept.pending, false)
+	assert.equal(kept.aborted, true)
+	assert.equal(kept.interrupted, true)
+	assert.equal(store.error, 'connection lost')
+	assert.deepEqual(harness.calls.finalWrites, [kept])
+	assert.equal(store.generating, false)
+})
+
+test('a manual stop is not reported as an interruption', async () => {
+	const { store } = setupStore()
+	harness.partial = 'first half '
+	harness.errors.completion = new DOMException('aborted', 'AbortError')
+	await store.complete(store.beginOperation())
+
+	assert.equal(store.messages.at(-1).aborted, true)
+	assert.equal(store.messages.at(-1).interrupted, undefined)
+	assert.equal(store.error, null)
+})
+
+test('a failure before the first text leaves no empty answer behind', async () => {
+	const { store } = setupStore()
+	const before = plain(store.messages)
+	harness.errors.completion = lostConnection()
+	await store.complete(store.beginOperation())
+
+	assert.deepEqual(plain(store.messages), before)
+	assert.equal(harness.calls.finalWrites.length, 0)
+	assert.equal(store.error, 'connection lost')
+})
+
+test('an answer that cannot be stored stays visible and reports the error', async () => {
+	const { store } = setupStore()
+	harness.partial = 'answer'
+	harness.errors.putMessage = new Error('quota exceeded')
+	await store.complete(store.beginOperation())
+
+	assert.equal(store.messages.at(-1).content, 'answer')
+	assert.equal(store.messages.at(-1).pending, false)
+	assert.equal(store.error, 'quota exceeded')
+	assert.equal(store.generating, false)
+})
+
+test('continue appends to the same message, without tools and without storing the instruction', async () => {
+	const { store, config } = setupStore()
+	config.profiles[0].enabled_tools = ['web_search']
+	const before = store.messages.length
+	cutOffLastAnswer(store, { tool_log: [{ name: 'web_search', summary: 'found' }] })
+	harness.partial = 'second half'
+	harness.completionContent = 'second half'
+
+	assert.equal(await store.continueAnswer(), true)
+	await waitFor(() => !store.generating, 'continued answer')
+
+	assert.equal(store.messages.length, before)
+	const merged = plain(store.messages.at(-1))
+	assert.equal(merged.id, 'a-assistant')
+	assert.equal(merged.content, 'first half second half')
+	assert.equal(merged.aborted, undefined)
+	assert.equal(merged.interrupted, undefined)
+	assert.deepEqual(merged.tool_log, [{ name: 'web_search', summary: 'found' }])
+	assert.deepEqual(harness.calls.finalWrites, [merged])
+
+	const [request] = harness.calls.completions
+	assert.deepEqual(request.messages.slice(-2).map((message) => message.role), ['assistant', 'user'])
+	assert.equal(request.messages.at(-2).content, 'first half ')
+	assert.deepEqual(request.profile.enabled_tools, [])
+	assert.deepEqual(plain(config.profiles[0].enabled_tools), ['web_search'], 'the profile itself is untouched')
+})
+
+test('a second interruption while continuing keeps both parts', async () => {
+	const { store } = setupStore()
+	cutOffLastAnswer(store)
+	harness.partial = 'second '
+	harness.errors.completion = lostConnection()
+	assert.equal(await store.continueAnswer(), true)
+	await waitFor(() => !store.generating, 'interrupted continuation')
+
+	assert.equal(store.messages.at(-1).content, 'first half second ')
+	assert.equal(store.messages.at(-1).interrupted, true)
+	assert.equal(harness.calls.finalWrites.at(-1).content, 'first half second ')
+})
+
+test('switching chats while continuing leaves the stored partial answer alone', async () => {
+	const { store, bMessages } = setupStore()
+	cutOffLastAnswer(store)
+	const gate = deferred()
+	harness.gates.completion = gate
+	harness.partial = 'late'
+	assert.equal(await store.continueAnswer(), true)
+	await waitFor(() => harness.calls.completions.length === 1, 'continuation request')
+
+	await store.openChat('B')
+	gate.resolve()
+	await flush()
+	await flush()
+	assert.equal(harness.calls.finalWrites.length, 0)
+	assert.deepEqual(plain(store.messages), bMessages)
+})
+
+test('only a cut-off last answer can be continued', async () => {
+	const { store } = setupStore()
+	assert.equal(await store.continueAnswer(), false, 'complete answer')
+	cutOffLastAnswer(store, { content: '' })
+	assert.equal(await store.continueAnswer(), false, 'nothing to continue')
+	cutOffLastAnswer(store)
+	store.messages.push(makeMessage('a-next', 'A', 'next question'))
+	assert.equal(await store.continueAnswer(), false, 'not the last message')
+	assert.equal(harness.calls.completions.length, 0)
+	assert.equal(store.generating, false)
 })
