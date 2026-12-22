@@ -213,7 +213,7 @@ cp "$dl"/kwroot-apks/*.apk "$src/vendor/downloads/kwroot-apks/"
 
 export LC_ALL=C LANG=C TZ=UTC PYTHONHASHSEED=0 ZERO_AR_DATE=1 PYTHONDONTWRITEBYTECODE=1
 export SOURCE_DATE_EPOCH KBUILD_BUILD_USER=unkernel KBUILD_BUILD_HOST=unkernel
-export KW_RELEASE=1 KW_SMP=0 KW_VK=0 KW_VA=0 KWEMU_JIT=1
+export KW_RELEASE=1 KW_SMP=1 KW_VK=0 KW_VA=0 KWEMU_JIT=1
 export KW_DISTRO_FORMATS=erofs KW_DISTRO_HINT=0
 umask 022
 cd "$src"
@@ -242,11 +242,12 @@ with open(sys.argv[1], 'w') as f:
     f.write('\n')
 PY
 
-# up-kernel (cpus=1), datadisk und base-bundle; kein smp, vk oder va.
+# UP- und SMP-kernel für die wählbaren 1/2 CPUs; weiterhin kein vk oder va.
 kernel/build.sh toolchain
 kernel/build.sh binaryen
 zig build -Dkwemu-jit=true -Dcpu=baseline
 kernel/build.sh kernel
+kernel/build.sh smp
 kernel/build.sh datadisk
 kernel/build.sh base
 pnpm install --frozen-lockfile --filter unkernel --store-dir "$work/pnpm-store"

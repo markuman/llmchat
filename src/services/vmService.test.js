@@ -55,6 +55,26 @@ function manifest(sdkUrl = 'https://cloud.example/vm/sdk-old.mjs') {
 	}
 }
 
+function compatibleManifest() {
+	const value = manifest()
+	value.initialR4 = false
+	value.migration = 'compatible'
+	value.migrationPolicy = {
+		type: 'compatible-image-update',
+		previousDiskformat: 'r4',
+		newDiskformat: 'r4',
+		previousKwDistro: 'alpine',
+		newKwDistro: 'alpine',
+		previousKwImage: 'alpine-old-image',
+		newKwImage: 'alpine-test-image',
+		previousKernelSha256: '0'.repeat(64),
+		newKernelSha256: 'a'.repeat(64),
+		kernelChanged: true,
+		invalidateSnapshots: true,
+	}
+	return value
+}
+
 function fakeLocks() {
 	const calls = []
 	return {
@@ -101,6 +121,7 @@ function fakeWorker(options = {}) {
 									restored: message.type === 'restore',
 									terminals: [],
 									actualMemoryMiB: message.payload.settings.memoryMiB,
+									actualCpuCount: message.payload.settings.cpuCount,
 									diskUsage: 100,
 									snapshotUsage: 0,
 								}
@@ -223,6 +244,29 @@ test('memory64=false fails support even when every other smoke check passes', as
 	assert.deepEqual(report.problems, ['WebAssembly memory64 is unavailable'])
 	wasm.validate = () => true
 	assert.equal((await checkBrowserSupport({ wasm })).ok, true)
+})
+
+test('two CPUs require isolation and fail instead of silently using one', async () => {
+	const wasm = {
+		instantiate() {},
+		validate: () => true,
+		Module: class {},
+		Instance: class { constructor() { this.exports = { g() {} } } },
+		Suspending: class { constructor(callback) { this.callback = callback } },
+		promising: () => async () => 42,
+	}
+	const blocked = await checkBrowserSupport({ wasm, cpus: 2, crossOriginIsolated: false })
+	assert.equal(blocked.ok, false)
+	assert.ok(blocked.problems.some((problem) => problem.includes('cross-origin isolation')))
+	const allowed = await checkBrowserSupport({
+		wasm,
+		cpus: 2,
+		crossOriginIsolated: true,
+		sharedArrayBuffer: SharedArrayBuffer,
+		worker: class {},
+		atomics: { waitAsync() {} },
+	})
+	assert.equal(allowed.ok, true)
 })
 
 test('job rpc is hard-bound to its declared kind in both directions', async () => {
@@ -562,6 +606,7 @@ test('boot result preserves restart required and honest memory after a settings 
 				restored: false,
 				terminals: [],
 				actualMemoryMiB: message.payload.settings.memoryMiB,
+				actualCpuCount: message.payload.settings.cpuCount,
 				diskUsage: 100,
 				snapshotUsage: 0,
 			}
@@ -614,10 +659,9 @@ test('migration none requires explicit initial proof or matching previous histor
 	await assert.rejects(serviceHarness({ manifest: wrongHistory }), /initial_r4|previous manifest history/)
 })
 
-test('kernel and overlay migrations fail before worker or disk access', async () => {
+test('unsupported kernel and overlay migrations fail before worker or disk access', async () => {
 	const policies = {
 		'kernel-update': 'kernel-update',
-		compatible: 'compatible-image-update',
 		'new-root-overlay': 'new-root-overlay',
 		'new-disk-format': 'manual-export-import-required',
 	}
@@ -636,6 +680,35 @@ test('kernel and overlay migrations fail before worker or disk access', async ()
 		await assert.rejects(service.diskInfo(), /migration/)
 		assert.equal(workers.length, 0, migration)
 	}
+})
+
+test('compatible image updates discard old snapshots and boot fresh with the selected CPUs', async () => {
+	const { service, workers } = await serviceHarness({ manifest: compatibleManifest() })
+	await service.configure({ settings: { vm_cpu_count: 2, vm_memory_mib: 4096 } })
+	await service.ensureBooted()
+	const boot = workers[0].sent.find((message) => message.type === 'boot')
+	assert.equal(boot.payload.restoreIfPresent, false)
+	assert.equal(boot.payload.invalidateSnapshot, true)
+	assert.equal(boot.payload.settings.cpuCount, 2)
+	assert.equal(boot.payload.settings.memoryMiB, 4096)
+	assert.equal(service.getState().actual_cpu_count, 2)
+	assert.equal(service.getState().cpu_count, 2)
+
+	const invalid = compatibleManifest()
+	invalid.migrationPolicy.newKwImage = 'another-image'
+	await assert.rejects(serviceHarness({ manifest: invalid }), /compatible vm image migration history/)
+})
+
+test('a suspended VM boots fresh after a compatible image update', async () => {
+	const { service, workers } = await serviceHarness({ manifest: compatibleManifest() })
+	await service.ensureBooted()
+	await service.suspend()
+	assert.equal(service.getState().status, 'suspended')
+	await service.ensureBooted()
+	const lifecycle = workers[0].sent.filter((message) => ['boot', 'restore'].includes(message.type))
+	assert.deepEqual(lifecycle.map((message) => message.type), ['boot', 'boot'])
+	assert.equal(lifecycle[1].payload.restoreIfPresent, false)
+	assert.equal(lifecycle[1].payload.invalidateSnapshot, true)
 })
 
 test('master off fails closed on a lifecycle error without leaving the boot timeout', async () => {

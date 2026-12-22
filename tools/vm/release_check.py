@@ -188,6 +188,31 @@ def check_vm_asset(tar, members, prefix, item):
     return check_hash(tar, members, filename, {**item, "file": filename})
 
 
+def check_compatible_migration(manifest):
+    policy = manifest.get("migration_policy")
+    if not isinstance(policy, dict) or policy.get("type") != "compatible-image-update":
+        fail("compatible migration has no compatible-image-update policy")
+    if manifest.get("initial_r4", False) is not False:
+        fail("compatible migration cannot be an initial release")
+    for key in ("diskformat", "kw-distro", "kw-image"):
+        previous = policy.get("previous_" + key)
+        current = policy.get("new_" + key)
+        if not isinstance(previous, str) or not previous or current != manifest.get(key):
+            fail(f"compatible migration has invalid {key} history")
+    if policy["previous_diskformat"] != manifest.get("diskformat") \
+            or policy["previous_kw-distro"] != manifest.get("kw-distro") \
+            or policy["previous_kw-image"] == manifest.get("kw-image"):
+        fail("compatible migration has inconsistent disk/distro/image history")
+    old_kernel = policy.get("previous_kernel_sha256")
+    new_kernel = manifest.get("kernel", {}).get("sha256")
+    if not isinstance(old_kernel, str) or re.fullmatch(r"[0-9a-f]{64}", old_kernel) is None \
+            or policy.get("new_kernel_sha256") != new_kernel:
+        fail("compatible migration has invalid kernel history")
+    if policy.get("kernel_changed") is not (old_kernel != new_kernel) \
+            or policy.get("invalidate_snapshots") is not True:
+        fail("compatible migration has inconsistent snapshot policy")
+
+
 def check_frontend(tar, members, prefix, app_id):
     main_name = f"js/{app_id}-main.mjs"
     css_name = f"css/{app_id}-style.css"
@@ -292,8 +317,10 @@ def main(argv):
             fail("VM manifest is not an object")
         if manifest.get("manifest_version") != 1 or manifest.get("disk_format") != "r4":
             fail("unsupported VM manifest in tarball")
-        if manifest.get("migration") != "none":
-            fail("release requires migration 'none'; runtime migration is not implemented")
+        if manifest.get("migration") not in ("none", "compatible"):
+            fail("unsupported runtime migration in release")
+        if manifest.get("migration") == "compatible":
+            check_compatible_migration(manifest)
         assets = [manifest.get("sdk_module"), manifest.get("kernel"), manifest.get("image"), manifest.get("data_disk_template")]
         asset_entries = manifest.get("assets", [])
         if not isinstance(asset_entries, list):

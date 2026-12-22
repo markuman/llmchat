@@ -76,6 +76,7 @@ function resetHarness() {
 	harness.persisted = { messages: [], attachments: [], chats: [] }
 	harness.initialState = {}
 	harness.notifications = []
+	harness.mcpFunctions = new Set()
 	harness.completionContent = 'answer'
 	/** streamed before the completion resolves or throws */
 	harness.partial = ''
@@ -249,7 +250,6 @@ Object.assign(harness.handlers, {
 	messageText: (content) => String(content ?? ''),
 	archiveMarkdown: () => 'archived markdown',
 	archiveSlug: () => 'archive-slug',
-	alwaysNeedsApproval: () => false,
 	toolIdOf: () => null,
 	needsApproval: () => false,
 	confirmToolCall: () => {},
@@ -275,7 +275,7 @@ function handlerModule(names) {
 const stubSources = {
 	'./api.js': 'export const api = {}',
 	'./image.js': 'export const PROVIDER_MAX_BYTES = 1000; export const downscaleImage = async () => { throw new Error("unexpected image") }',
-	'./mcp.js': `export const isMcpFunction = () => false
+	'./mcp.js': `export const isMcpFunction = (name) => ${STATE}.mcpFunctions.has(name)
 		export const describeFunction = () => null
 		export const callTool = async () => { throw new Error("unexpected mcp") }
 		export class McpAuthRequired extends Error {}`,
@@ -319,7 +319,7 @@ const stubSources = {
 	'../services/llm.js': handlerModule(['estimateTokens', 'generateTitle', 'splitThink', 'streamCompletion']),
 	'../services/mcp.js': `${handlerModule(['describeFunction', 'definitionsFor', 'invalidate'])}\nexport const MCP_OAUTH_CHANNEL = 'test-mcp-oauth'`,
 	'../services/memory.js': handlerModule(['messageText', 'parseMemoryCommand']),
-	'../services/tools.js': handlerModule(['alwaysNeedsApproval', 'confirmToolCall', 'executeTool', 'needsApproval', 'prepareToolCall', 'toolDefinitionsFor', 'toolIdOf']),
+	'../services/tools.js': handlerModule(['confirmToolCall', 'executeTool', 'needsApproval', 'prepareToolCall', 'toolDefinitionsFor', 'toolIdOf']),
 	'./memory.js': `export function useMemoryStore() { return ${STATE}.memoryStore }`,
 	'./vm.js': `export function useVmStore() { return ${STATE}.vmStore }`,
 }
@@ -721,8 +721,41 @@ test('a chat write already in flight is cleaned up after a concurrent delete', a
 	assert.ok(harness.calls.deletedChats.filter((id) => id === 'A').length >= 2)
 })
 
+test('MCP and location dialogs follow the profile setting', async () => {
+	const names = ['toolIdOf', 'needsApproval', 'prepareToolCall', 'confirmToolCall']
+	const saved = Object.fromEntries(names.map((name) => [name, harness.handlers[name]]))
+	try {
+		for (const name of names) {
+			harness.handlers[name] = actualTools[name]
+		}
+		const store = useChatStore()
+		const dialogs = []
+		store.requestApproval = async (call, args, required) => {
+			dialogs.push({ name: call.function.name, args, required })
+			return true
+		}
+		harness.mcpFunctions.add('mcp_maps_geocode')
+
+		for (const name of ['mcp_maps_geocode', 'get_current_location']) {
+			assert.equal(actualTools.needsApproval(name), true)
+			const unattended = { id: `${name}-unattended`, function: { name, arguments: '{}' } }
+			assert.equal(await store.approveCall(unattended, false), true)
+			assert.equal(dialogs.length, 0, `${name} runs without a dialog when approval is off`)
+
+			const confirmed = { id: `${name}-confirmed`, function: { name, arguments: '{}' } }
+			assert.equal(await store.approveCall(confirmed, true), true)
+			assert.equal(dialogs.length, 1)
+			assert.equal(dialogs[0].name, name)
+			assert.equal(dialogs[0].required, true)
+			dialogs.length = 0
+		}
+	} finally {
+		Object.assign(harness.handlers, saved)
+	}
+})
+
 test('VM approval follows the profile setting without a separate mandatory dialog', async () => {
-	const names = ['alwaysNeedsApproval', 'toolIdOf', 'needsApproval', 'prepareToolCall', 'confirmToolCall', 'executeTool']
+	const names = ['toolIdOf', 'needsApproval', 'prepareToolCall', 'confirmToolCall', 'executeTool']
 	const saved = Object.fromEntries(names.map((name) => [name, harness.handlers[name]]))
 	try {
 		for (const name of names) {

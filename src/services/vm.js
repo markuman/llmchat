@@ -6,10 +6,12 @@
 
 /* eslint @stylistic/max-statements-per-line: off, jsdoc/require-jsdoc: off, jsdoc/require-param: off, jsdoc/require-param-description: off, jsdoc/require-param-type: off */
 
-import { vmImageFingerprint } from './vmImage.js'
+import { isCompatibleImageUpdate, vmImageFingerprint } from './vmImage.js'
 import { createVmQueue, vmAbortError, vmStaleError } from './vmQueue.js'
 
-export const VM_MEMORY_SIZES = Object.freeze([256, 512, 1024, 2048])
+export const VM_MEMORY_SIZES = Object.freeze([512, 1024, 2048, 4096])
+export const VM_CPU_COUNTS = Object.freeze([1, 2])
+export const VM_MAX_SNAPSHOT_MEMORY_MIB = 1024
 export const VM_DEFAULT_TIMEOUT_MS = 30_000
 export const VM_MAX_TIMEOUT_MS = 120_000
 export const VM_MAX_SCRIPT_BYTES = 64 * 1024
@@ -86,11 +88,13 @@ function wispUrl(value) {
  */
 export function normalizeVmSettings(input = {}) {
 	const memoryMiB = Number(input.vm_memory_mib ?? input.memoryMiB ?? 512)
+	const cpuCount = Number(input.vm_cpu_count ?? input.cpuCount ?? 1)
 	const idleMinutes = Number(input.vm_idle_minutes ?? input.idleMinutes ?? 10)
 	const requestedNetwork = input.vm_network ?? input.network ?? 'off'
 	const network = requestedNetwork === 'allowlist' ? 'wisp' : requestedNetwork
 	const enabled = (input.vm_enabled ?? input.enabled ?? false) === true
 	if (!VM_MEMORY_SIZES.includes(memoryMiB)) { throw new Error('invalid vm memory size') }
+	if (!VM_CPU_COUNTS.includes(cpuCount)) { throw new Error('invalid vm cpu count') }
 	if (!Number.isInteger(idleMinutes) || idleMinutes < 0 || idleMinutes > 1440) { throw new Error('invalid vm idle timeout') }
 	if (!['off', 'wisp'].includes(network)) { throw new Error('invalid vm network mode') }
 	const wispUrlValue = wispUrl(input.vm_wisp_url ?? input.wispUrl ?? '')
@@ -100,6 +104,7 @@ export function normalizeVmSettings(input = {}) {
 	return {
 		enabled,
 		memoryMiB,
+		cpuCount,
 		idleMinutes,
 		network,
 		wispUrl: wispUrlValue,
@@ -215,9 +220,30 @@ export async function createOwnerContext(origin, uid, options = {}) {
  * @param root0
  * @param root0.wasm
  * @param root0.timeoutMs
+ * @param root0.cpus
+ * @param root0.crossOriginIsolated
+ * @param root0.sharedArrayBuffer
+ * @param root0.worker
+ * @param root0.atomics
  */
-export async function checkBrowserSupport({ wasm = globalThis.WebAssembly, timeoutMs = 5000 } = {}) {
+export async function checkBrowserSupport({
+	wasm = globalThis.WebAssembly,
+	timeoutMs = 5000,
+	cpus = 1,
+	crossOriginIsolated = globalThis.crossOriginIsolated,
+	sharedArrayBuffer = globalThis.SharedArrayBuffer,
+	worker = globalThis.Worker,
+	atomics = globalThis.Atomics,
+} = {}) {
 	const problems = []
+	if (cpus === 2) {
+		if (crossOriginIsolated !== true || typeof sharedArrayBuffer !== 'function') {
+			problems.push('2 CPUs need cross-origin isolation (COOP same-origin and COEP credentialless)')
+		}
+		if (typeof worker !== 'function' || typeof atomics?.waitAsync !== 'function') {
+			problems.push('2 CPUs need Web Workers and Atomics.waitAsync')
+		}
+	}
 	const available = typeof wasm === 'object' && typeof wasm.instantiate === 'function'
 	if (!available) { problems.push('WebAssembly is unavailable') }
 	const bigint = typeof BigInt === 'function'
@@ -270,6 +296,8 @@ function initialState(settings) {
 		terminal_error: null,
 		memory_mib: settings.memoryMiB,
 		actual_memory_mib: null,
+		cpu_count: settings.cpuCount,
+		actual_cpu_count: null,
 		disk_usage: null,
 		snapshot_usage: null,
 		network_status: settings.network,
@@ -310,9 +338,22 @@ function copyMigrationPolicy(value) {
 	const previousKwDistro = policy.previousKwDistro ?? policy.previous_kw_distro ?? policy['previous_kw-distro']
 	const previousKwImage = policy.previousKwImage ?? policy.previous_kw_image ?? policy['previous_kw-image']
 	const previousKernelSha256 = policy.previousKernelSha256 ?? policy.previous_kernel_sha256
+	const newDiskformat = policy.newDiskformat ?? policy.new_diskformat
+	const newKwDistro = policy.newKwDistro ?? policy.new_kw_distro ?? policy['new_kw-distro']
+	const newKwImage = policy.newKwImage ?? policy.new_kw_image ?? policy['new_kw-image']
+	const newKernelSha256 = policy.newKernelSha256 ?? policy.new_kernel_sha256
 	const kernelChanged = policy.kernelChanged ?? policy.kernel_changed
 	const invalidateSnapshots = policy.invalidateSnapshots ?? policy.invalidate_snapshots
-	const previous = [previousDiskformat, previousKwDistro, previousKwImage, previousKernelSha256]
+	const previous = [
+		previousDiskformat,
+		previousKwDistro,
+		previousKwImage,
+		previousKernelSha256,
+		newDiskformat,
+		newKwDistro,
+		newKwImage,
+		newKernelSha256,
+	]
 	if (previous.some((item) => item !== undefined && (typeof item !== 'string' || !item))
 		|| typeof kernelChanged !== 'boolean' || typeof invalidateSnapshots !== 'boolean') {
 		throw new Error('invalid vm manifest migration history')
@@ -323,6 +364,10 @@ function copyMigrationPolicy(value) {
 		previousKwDistro,
 		previousKwImage,
 		previousKernelSha256,
+		newDiskformat,
+		newKwDistro,
+		newKwImage,
+		newKernelSha256,
 		kernelChanged,
 		invalidateSnapshots,
 	}
@@ -384,8 +429,12 @@ function copyManifest(value) {
 		&& policy.previousKwImage === manifest.image.kwImage
 		&& policy.previousKernelSha256 === manifest.kernel.sha256
 		&& policy.kernelChanged === false && policy.invalidateSnapshots === false
+	const compatibleUpdate = isCompatibleImageUpdate(manifest)
 	if (manifest.migration === 'none' && !initial && !unchangedUpdate) {
 		throw new Error('vm manifest migration none requires explicit initial_r4 or previous manifest history')
+	}
+	if (manifest.migration === 'compatible' && !compatibleUpdate) {
+		throw new Error('invalid compatible vm image migration history')
 	}
 	if (manifest.migration !== 'none' && manifest.initialR4) {
 		throw new Error('initial_r4 manifest cannot require a migration')
@@ -482,6 +531,7 @@ export function createVmService(options = {}) {
 		return JSON.stringify({
 			settings: {
 				memoryMiB: settings.memoryMiB,
+				cpuCount: settings.cpuCount,
 				network: settings.network,
 				wispUrl: settings.wispUrl,
 			},
@@ -494,7 +544,7 @@ export function createVmService(options = {}) {
 		if (!owner) { throw new VmPermissionError('vm owner is not configured') }
 		if (!manifest) { throw new Error('vm image manifest is not configured') }
 		if (manifest.diskFormat !== 'r4') { throw new Error('unsupported vm disk format') }
-		if (manifest.migration !== 'none') {
+		if (!['none', 'compatible'].includes(manifest.migration)) {
 			throw new Error('vm disk/image migration requires an explicit supported migration')
 		}
 	}
@@ -524,7 +574,7 @@ export function createVmService(options = {}) {
 
 	async function checkSupport() {
 		if (supportPromise) { return supportPromise }
-		supportPromise = Promise.resolve(supportCheck()).then((report) => {
+		supportPromise = Promise.resolve(supportCheck({ cpus: settings.cpuCount })).then((report) => {
 			publish({
 				supported: report.ok,
 				support_reason: report.problems?.join('; ') ?? '',
@@ -877,7 +927,7 @@ export function createVmService(options = {}) {
 		idleTimer = setTimer(() => {
 			idleTimer = null
 			if (state.status === 'running' || queue.busy || internalLifecycle || approvalPending) { return }
-			const operation = settings.memoryMiB === 2048 ? stopInternal(true) : suspendInternal(true)
+			const operation = settings.memoryMiB > VM_MAX_SNAPSHOT_MEMORY_MIB ? stopInternal(true) : suspendInternal(true)
 			operation.catch((error) => publish({ last_error: error.message }))
 		}, settings.idleMinutes * 60_000)
 	}
@@ -923,7 +973,9 @@ export function createVmService(options = {}) {
 		publish({
 			status: 'ready',
 			actual_memory_mib: result.actualMemoryMiB,
+			actual_cpu_count: result.actualCpuCount,
 			memory_mib: settings.memoryMiB,
+			cpu_count: settings.cpuCount,
 			disk_usage: result.diskUsage ?? state.disk_usage,
 			snapshot_usage: result.snapshotUsage ?? 0,
 			network_status: settings.network,
@@ -956,12 +1008,13 @@ export function createVmService(options = {}) {
 				},
 				settings: {
 					memoryMiB: settings.memoryMiB,
+					cpuCount: settings.cpuCount,
 					network: settings.network,
 					wispUrl: settings.wispUrl,
 				},
 				manifest,
-				restoreIfPresent,
-				invalidateSnapshot,
+				restoreIfPresent: restoreIfPresent && manifest.migration !== 'compatible',
+				invalidateSnapshot: invalidateSnapshot || manifest.migration === 'compatible',
 			}, { timeoutMs: VM_BOOT_TIMEOUT_MS })
 			return applyBootResult(result, requestedSignature)
 		} catch (error) {
@@ -973,6 +1026,9 @@ export function createVmService(options = {}) {
 
 	async function restoreLocked() {
 		assertBootConfiguration()
+		if (manifest.migration === 'compatible') {
+			throw new VmRestartRequiredError('the updated vm image requires a fresh boot; old ram snapshots are not restored')
+		}
 		const requestedSignature = signature()
 		generation++
 		publish({ generation, status: 'booting' })
@@ -986,6 +1042,7 @@ export function createVmService(options = {}) {
 				},
 				settings: {
 					memoryMiB: settings.memoryMiB,
+					cpuCount: settings.cpuCount,
 					network: settings.network,
 					wispUrl: settings.wispUrl,
 				},
@@ -1033,7 +1090,7 @@ export function createVmService(options = {}) {
 						throw new VmRestartRequiredError()
 					}
 					if (activeBootSignature && ['ready', 'running'].includes(state.status)) { return getState() }
-					const kind = state.status === 'suspended' ? 'restore' : 'boot'
+					const kind = state.status === 'suspended' && manifest.migration !== 'compatible' ? 'restore' : 'boot'
 					lastBootTransition = {
 						sequence: ++bootSequence,
 						fromGeneration: generation,
@@ -1115,6 +1172,7 @@ export function createVmService(options = {}) {
 					status: settings.enabled ? 'stopped' : 'disabled',
 					pty_status: 'closed',
 					actual_memory_mib: null,
+					actual_cpu_count: null,
 					current_run: null,
 				})
 			} catch (error) {
@@ -1166,7 +1224,7 @@ export function createVmService(options = {}) {
 	}
 
 	async function suspendInternal(internal = false) {
-		if (settings.memoryMiB === 2048) { throw new Error('ram snapshots are disabled at 2048 mib; use stop instead') }
+		if (settings.memoryMiB > VM_MAX_SNAPSHOT_MEMORY_MIB) { throw new Error('ram snapshots are disabled above 1024 mib; use stop instead') }
 		if (!internal) {
 			await assertAccess('vm_suspend')
 			await ensureBooted()
@@ -1187,6 +1245,7 @@ export function createVmService(options = {}) {
 					pty_status: terminals.size ? 'suspended' : 'closed',
 					snapshot_usage: result.usage,
 					actual_memory_mib: null,
+					actual_cpu_count: null,
 					last_error: null,
 				})
 				return result
@@ -1230,6 +1289,7 @@ export function createVmService(options = {}) {
 					status: 'stopped',
 					pty_status: 'closed',
 					actual_memory_mib: null,
+					actual_cpu_count: null,
 					disk_usage: 0,
 					snapshot_usage: 0,
 					restart_required: false,
@@ -1601,6 +1661,7 @@ export function createVmService(options = {}) {
 		}
 		owner = nextOwner
 		ownerKey = nextOwnerKey
+		if (settings.cpuCount !== nextSettings.cpuCount) { supportPromise = null }
 		settings = nextSettings
 		manifest = nextManifest
 		if (config.profile !== undefined) { activeProfile = copyProfile(config.profile) }
@@ -1609,6 +1670,7 @@ export function createVmService(options = {}) {
 		publish({
 			enabled: settings.enabled,
 			memory_mib: settings.memoryMiB,
+			cpu_count: settings.cpuCount,
 			network_status: settings.network,
 			restart_required: Boolean(changed || state.restart_required),
 			status: !settings.enabled ? 'disabled' : (['disabled', 'stopped'].includes(state.status) ? 'idle' : state.status),

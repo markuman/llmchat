@@ -83,7 +83,7 @@ def notices(args):
         if len(parts) == 5:
             parts = parts + ["minirootfs", "alpine-minirootfs-3.24.4-aarch64.tar.gz", pin["ALPINE_ARCHIVE_SHA256"]]
         packages.append(parts)
-    for required in ("python3", "bash", "jq", "curl"):
+    for required in ("python3", "bash", "jq", "curl", "py3-pip", "py3-virtualenv", "nano"):
         if required not in merged:
             raise ValueError(f"required package missing: {required}")
 

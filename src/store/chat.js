@@ -21,7 +21,6 @@ import {
 import * as mcp from '../services/mcp.js'
 import { messageText, parseMemoryCommand } from '../services/memory.js'
 import {
-	alwaysNeedsApproval,
 	confirmToolCall,
 	executeTool,
 	needsApproval,
@@ -1578,10 +1577,8 @@ export const useChatStore = defineStore('chat', {
 		 * @return {Promise<boolean>} whether to run it
 		 */
 		async approveCall(call, approvalRequired, options = {}, details = {}) {
-			// MCP asks regardless of the profile switch. VM/bridge calls use the
-			// ordinary profile setting, but still need a normalized one-shot request.
-			const mandatory = alwaysNeedsApproval(call.function.name)
-			if (!mandatory && (!approvalRequired || !needsApproval(call.function.name))) {
+			// VM/bridge calls still need a normalized one-shot request without a dialog.
+			if (!approvalRequired || !needsApproval(call.function.name)) {
 				const toolId = toolIdOf(call.function.name)
 				if (toolId === 'linux_vm' || toolId === 'nc_vm_bridge') {
 					await prepareToolCall(call, options)

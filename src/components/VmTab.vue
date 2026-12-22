@@ -19,14 +19,24 @@
 				{{ t('llmchat', 'Master switch for model tools, terminal and file bridge. Switching it off stops new jobs and the kernel but keeps disk and snapshots.') }}
 			</p>
 
+			<label for="vm-cpus">{{ t('llmchat', 'CPU cores for the next fresh boot') }}</label>
+			<select id="vm-cpus" v-model.number="form.cpus">
+				<option v-for="count in cpuCounts" :key="count" :value="count">
+					{{ count }}
+				</option>
+			</select>
+			<p v-if="form.cpus === 2" class="vm-settings__hint">
+				{{ t('llmchat', 'Two CPUs need cross-origin isolation (COOP same-origin and COEP credentialless) and Web Workers. The boot fails instead of silently falling back to one CPU.') }}
+			</p>
+
 			<label for="vm-memory">{{ t('llmchat', 'Memory for the next fresh boot') }}</label>
 			<select id="vm-memory" v-model.number="form.memory">
 				<option v-for="size in memorySizes" :key="size" :value="size">
 					{{ size }} MiB
 				</option>
 			</select>
-			<p v-if="form.memory === 2048" class="vm-settings__hint">
-				{{ t('llmchat', 'At 2048 MiB RAM snapshots and resume are disabled. Idle stops after sync; the next access boots fresh and keeps files, not processes or the shell.') }}
+			<p v-if="form.memory >= 2048" class="vm-settings__hint">
+				{{ t('llmchat', 'At 2048 MiB or more, RAM snapshots and resume are disabled. Idle stops after sync; the next access boots fresh and keeps files, not processes or the shell.') }}
 			</p>
 
 			<label for="vm-idle">{{ t('llmchat', 'Idle minutes (0 disables automatic suspend/stop)') }}</label>
@@ -73,6 +83,7 @@
 				<dt>{{ t('llmchat', 'Status') }}</dt><dd>{{ vm.status }}</dd>
 				<dt>{{ t('llmchat', 'Ownership') }}</dt><dd>{{ vm.ownership }}</dd>
 				<dt>{{ t('llmchat', 'Memory') }}</dt><dd>{{ vm.actual_memory_mib ?? vm.memory_mib }} MiB</dd>
+				<dt>{{ t('llmchat', 'CPU cores') }}</dt><dd>{{ vm.actual_cpu_count ?? vm.cpu_count }}</dd>
 				<dt>{{ t('llmchat', 'Disk usage') }}</dt><dd>{{ formatBytes(vm.disk_usage) }}</dd>
 				<dt>{{ t('llmchat', 'Snapshot usage') }}</dt><dd>{{ formatBytes(vm.snapshot_usage) }}</dd>
 				<dt>{{ t('llmchat', 'Network') }}</dt><dd>{{ vm.network_status }}</dd>
@@ -158,13 +169,15 @@ export default {
 		return {
 			form: {
 				enabled: false,
+				cpus: 1,
 				memory: 512,
 				idle: 10,
 				network: 'off',
 				wispUrl: '',
 			},
 
-			memorySizes: [256, 512, 1024, 2048],
+			cpuCounts: [1, 2],
+			memorySizes: [512, 1024, 2048, 4096],
 			saving: false,
 			busy: false,
 			resetArmed: false,
@@ -187,6 +200,7 @@ export default {
 			const settings = this.config.settings
 			this.form = {
 				enabled: settings.vm_enabled === true,
+				cpus: settings.vm_cpu_count ?? 1,
 				memory: settings.vm_memory_mib ?? 512,
 				idle: settings.vm_idle_minutes ?? 10,
 				network: settings.vm_network ?? 'off',
@@ -199,6 +213,7 @@ export default {
 			try {
 				await this.config.saveSettings({
 					vm_enabled: this.form.enabled,
+					vm_cpu_count: this.form.cpus,
 					vm_memory_mib: this.form.memory,
 					vm_idle_minutes: this.form.idle,
 					vm_network: this.form.network,

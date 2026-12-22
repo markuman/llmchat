@@ -205,7 +205,7 @@
 			<NcCheckboxRadioSwitch
 				:modelValue="form.enabled_tools.includes('location')"
 				@update:modelValue="toggleLocation">
-				{{ t('llmchat', 'Current position — your browser asks for permission, the coordinates go to the model') }}
+				{{ t('llmchat', 'Current position — browser permission and profile tool approval; coordinates go to the model') }}
 			</NcCheckboxRadioSwitch>
 			<p v-if="locationProblem" class="form__hint">
 				{{ locationProblem }}
@@ -276,7 +276,7 @@
 				:modelValue="form.enabled_tools.includes('mcp')"
 				:disabled="!config.hasMcpServers && !form.enabled_tools.includes('mcp')"
 				@update:modelValue="toggleTool('mcp', $event)">
-				{{ t('llmchat', 'MCP servers — tools of your external services, every call asks first') }}
+				{{ t('llmchat', 'MCP servers — tools of your external services; approval follows the tool setting') }}
 			</NcCheckboxRadioSwitch>
 			<p v-if="!config.hasMcpServers" class="form__hint">
 				{{ t('llmchat', 'No MCP server set up yet — add one under MCP servers.') }}
@@ -304,7 +304,7 @@
 					{{ t('llmchat', 'Ask before each tool call') }}
 				</NcCheckboxRadioSwitch>
 				<p class="form__hint">
-					{{ t('llmchat', 'Recommended. A fetched page can contain instructions aimed at the model, so this is where you see the resulting request before it goes out. Date/time and web search are never confirmed; MCP always is. VM and bridge tools follow this setting.') }}
+					{{ t('llmchat', 'Recommended. A fetched page can contain instructions aimed at the model, so this is where you see the resulting request before it goes out. Date/time and web search are never confirmed. Position, MCP, VM and bridge tools follow this setting.') }}
 				</p>
 
 				<!--

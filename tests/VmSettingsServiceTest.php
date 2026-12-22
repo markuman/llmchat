@@ -87,12 +87,13 @@ namespace {
 		}
 	}
 
-	runVmSettingsTest('five VM defaults and legacy defaults', static function (): void {
+	runVmSettingsTest('six VM defaults and legacy defaults', static function (): void {
 		[, $service] = vmSettingsFixture();
 		$settings = $service->get('u');
 		$expected = [
 			'vm_enabled' => false,
 			'vm_memory_mib' => 512,
+			'vm_cpu_count' => 1,
 			'vm_idle_minutes' => 10,
 			'vm_network' => 'off',
 			'vm_wisp_url' => '',
@@ -106,11 +107,12 @@ namespace {
 		checkVmSettings($settings['max_tool_rounds'] === 3, 'legacy tool rounds default changed');
 	});
 
-	runVmSettingsTest('valid VM write normalizes and persists all five settings', static function (): void {
+	runVmSettingsTest('valid VM write normalizes and persists all six settings', static function (): void {
 		[$config, $service] = vmSettingsFixture();
 		$settings = $service->update('u', [
 			'vm_enabled' => true,
 			'vm_memory_mib' => 1024,
+			'vm_cpu_count' => 2,
 			'vm_idle_minutes' => 0,
 			'vm_network' => 'wisp',
 			'vm_wisp_url' => '  WSS://ExAmPle.COM.:8443/wisp?x=1  ',
@@ -118,20 +120,26 @@ namespace {
 
 		checkVmSettings($settings['vm_enabled'] === true, 'vm_enabled type/value mismatch');
 		checkVmSettings($settings['vm_memory_mib'] === 1024, 'vm_memory_mib type/value mismatch');
+		checkVmSettings($settings['vm_cpu_count'] === 2, 'vm_cpu_count type/value mismatch');
 		checkVmSettings($settings['vm_idle_minutes'] === 0, 'zero idle minutes not preserved');
 		checkVmSettings($settings['vm_network'] === 'wisp', 'valid WISP mode rejected');
 		checkVmSettings($settings['vm_wisp_url'] === 'wss://example.com:8443/wisp?x=1', 'WISP URL not normalized');
 		checkVmSettings(!array_key_exists('vm_network_allowlist', $settings), 'retired rules were exposed');
 		checkVmSettings($config->values['vm_enabled'] === '1', 'boolean not serialized');
 		checkVmSettings($config->values['vm_memory_mib'] === '1024', 'memory not serialized');
+		checkVmSettings($config->values['vm_cpu_count'] === '2', 'CPU count not serialized');
 		checkVmSettings($config->values['vm_idle_minutes'] === '0', 'zero not serialized');
-		checkVmSettings(count($config->operations) === 5, 'unexpected write count');
+		checkVmSettings(count($config->operations) === 6, 'unexpected write count');
 	});
 
 	runVmSettingsTest('memory and idle boundaries', static function (): void {
-		foreach ([256, 512, 1024, 2048] as $memory) {
+		foreach ([512, 1024, 2048, 4096] as $memory) {
 			[, $service] = vmSettingsFixture();
 			checkVmSettings($service->update('u', ['vm_memory_mib' => $memory])['vm_memory_mib'] === $memory, "memory $memory rejected");
+		}
+		foreach ([1, 2] as $cpus) {
+			[, $service] = vmSettingsFixture();
+			checkVmSettings($service->update('u', ['vm_cpu_count' => $cpus])['vm_cpu_count'] === $cpus, "CPU count $cpus rejected");
 		}
 		foreach ([0, 1, 1440] as $idle) {
 			[, $service] = vmSettingsFixture();
@@ -142,7 +150,8 @@ namespace {
 	runVmSettingsTest('strict scalar validation happens before every write', static function (): void {
 		$cases = [
 			'vm_enabled' => [0, 1, 'true', 'false', [], new stdClass()],
-			'vm_memory_mib' => ['512', 512.0, 128, 0, true, []],
+			'vm_memory_mib' => ['512', 512.0, 128, 0, 256, true, []],
+			'vm_cpu_count' => ['1', 1.0, 0, 3, true, []],
 			'vm_idle_minutes' => ['10', 1.5, -1, 1441, true, []],
 			'vm_network' => ['OFF', 'on', true, []],
 			'vm_wisp_url' => [false, 123, []],
@@ -266,6 +275,9 @@ namespace {
 			['vm_enabled', 'yes', false],
 			['vm_memory_mib', '513', 512],
 			['vm_memory_mib', '256.0', 512],
+			['vm_memory_mib', '256', 512],
+			['vm_cpu_count', '3', 1],
+			['vm_cpu_count', '2.0', 1],
 			['vm_idle_minutes', '-1', 10],
 			['vm_idle_minutes', '1441', 10],
 			['vm_idle_minutes', '1.5', 10],

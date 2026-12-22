@@ -77,6 +77,26 @@ export function validateVmManifest(raw, base) {
 	}
 }
 
+/** Whether the manifest proves the one supported image-update path. */
+export function isCompatibleImageUpdate(manifest) {
+	const policy = manifest?.migrationPolicy
+	const kernel = manifest?.kernel?.sha256
+	const previousKernel = policy?.previousKernelSha256
+	return manifest?.migration === 'compatible' && manifest.initialR4 === false
+		&& policy?.type === 'compatible-image-update'
+		&& policy.previousDiskformat === manifest.diskFormat
+		&& policy.newDiskformat === manifest.diskFormat
+		&& policy.previousKwDistro === manifest.image?.kwDistro
+		&& policy.newKwDistro === manifest.image?.kwDistro
+		&& typeof policy.previousKwImage === 'string'
+		&& policy.previousKwImage !== manifest.image?.kwImage
+		&& policy.newKwImage === manifest.image?.kwImage
+		&& /^[0-9a-f]{64}$/.test(previousKernel ?? '')
+		&& policy.newKernelSha256 === kernel
+		&& policy.kernelChanged === (previousKernel !== kernel)
+		&& policy.invalidateSnapshots === true
+}
+
 /**
  * The identity which must not change underneath a restored snapshot.
  *

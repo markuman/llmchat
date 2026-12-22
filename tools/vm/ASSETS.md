@@ -25,13 +25,14 @@ sind mit dem erzeugten tarball und echten assets mindestens durchzuführen:
 1. app-start und normaler chat mit vm aus, ohne manifest, mit blockiertem zweit-tab und in einem
    nicht unterstützten browser;
 2. chrome/edge 137+, firefox 153+ und safari 27+ (inkl. ios/ipados 27) auf nextcloud 34–36:
-   jspi/memory64, opfs, navigator.locks, csp, boot, exec, pty, resize, strg-c und focus;
+   jspi/memory64, opfs, navigator.locks, csp, coop/coep, boot mit 1/2 cpus, exec, pty,
+   resize, strg-c und focus;
 3. zwei benutzer und zwei browser-profile: getrennte disk-/lock-/snapshot-namen; reload erhält
    den workspace, ein anderes gerät erhält keine kopie;
-4. echte programme ohne netz, `/workspace → /data/workspace`, opfs-quota/lock/formatfehler ohne
-   ram-fallback, zehn parallele boots mit genau einem kernel;
-5. snapshot/commit-fehler, restore mit verändertem kernel/disk/device, 2048-mib-verhalten und
-   kontrollierte neustarts ohne datenverlust;
+4. echte programme ohne netz inklusive pip/virtualenv/nano, `/workspace → /data/workspace`,
+   opfs-quota/lock/formatfehler ohne ram-fallback, zehn parallele boots mit genau einem kernel;
+5. snapshot/commit-fehler, restore mit verändertem kernel/disk/device, 2048/4096-mib-verhalten,
+   kompatible image-updates mit erhaltenem workspace und kontrollierte neustarts ohne datenverlust;
 6. echte WISP-verbindungen: server-seitige zielpolitik, csp-reload und half-close/reset gemäß
    `NETWORK.md`; es gibt keine browser-seitige host/port-allowlist mehr;
 7. binär identische import/export-dateien, etag-konflikte, symlinks, `..`, nicht reguläre dateien,

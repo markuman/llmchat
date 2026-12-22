@@ -87,7 +87,7 @@ rm -f "$distro_out/$gen".{erofs,tar,id,pkgs.tar,gone}
 
 # der upstream-curl-shim darf nicht über dem echten curl liegen.
 rm -f "$stage/usr/local/bin/curl"
-for tool in python3 jq curl; do
+for tool in python3 jq curl pip3 virtualenv nano; do
     [[ -x $stage/usr/bin/$tool ]] || {
         echo "kwroot: real /usr/bin/$tool is missing after offline apk installation" >&2
         exit 1
@@ -113,4 +113,4 @@ install_readme "$stage" alpine NAME='Alpine Linux (llmchat kwroot)' \
     AUTO=KW_AUTO_APK DISTRO=alpine REPO=https://github.com/markuman/llmchat
 
 distro_images kwroot "$stage" "$KWROOT_TARBALL" \
-    "kwroot-$KWROOT_VERSION-llmchat.1" "${user_owner[@]}"
+    "kwroot-$KWROOT_VERSION-llmchat.2" "${user_owner[@]}"

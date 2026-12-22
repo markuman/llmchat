@@ -122,10 +122,10 @@
 				<NcButton v-if="vm.status === 'suspended'" :disabled="!profileAllowed || vm.restart_required || vm.lifecycleBusy || busy" @click="resume">
 					{{ t('llmchat', 'Resume') }}
 				</NcButton>
-				<NcButton v-else-if="is2048 && ['ready', 'running'].includes(vm.status)" :disabled="!profileAllowed || vm.lifecycleBusy || busy" @click="stop2048">
-					{{ t('llmchat', 'Power off (2048 MiB)') }}
+				<NcButton v-else-if="ramSnapshotsDisabled && ['ready', 'running'].includes(vm.status)" :disabled="!profileAllowed || vm.lifecycleBusy || busy" @click="stopWithoutSnapshot">
+					{{ t('llmchat', 'Power off ({size} MiB)', { size: memoryMiB }) }}
 				</NcButton>
-				<NcButton v-else-if="!is2048 && ['ready', 'running'].includes(vm.status)" :disabled="!profileAllowed || vm.restart_required || vm.lifecycleBusy || busy" @click="suspend">
+				<NcButton v-else-if="!ramSnapshotsDisabled && ['ready', 'running'].includes(vm.status)" :disabled="!profileAllowed || vm.restart_required || vm.lifecycleBusy || busy" @click="suspend">
 					{{ t('llmchat', 'Suspend') }}
 				</NcButton>
 				<NcButton v-if="vm.status === 'stopped'" :disabled="!profileAllowed || vm.restart_required || vm.lifecycleBusy || busy" @click="resume">
@@ -244,8 +244,8 @@ export default {
 			return this.vm.actual_memory_mib ?? this.vm.memory_mib
 		},
 
-		is2048() {
-			return this.memoryMiB === 2048
+		ramSnapshotsDisabled() {
+			return this.memoryMiB >= 2048
 		},
 
 		profileAllowed() {
@@ -404,7 +404,7 @@ export default {
 		resume() {
 			const fresh = this.vm.status === 'stopped'
 			const message = fresh
-				? this.t('llmchat', 'Boot fresh? Files are kept; processes and the old shell are not restored. At 2048 MiB this is always the resume path because RAM snapshots are disabled.')
+				? this.t('llmchat', 'Boot fresh? Files are kept; processes and the old shell are not restored. At 2048 MiB or more this is always the resume path because RAM snapshots are disabled.')
 				: this.t('llmchat', 'Resume the local snapshot? Transfers and network connections are recreated; the detachable pty is attached again.')
 			if (!window.confirm(message)) {
 				return
@@ -412,8 +412,8 @@ export default {
 			this.run(() => this.vm.resumeVm(this.chat.activeProfile))
 		},
 
-		stop2048() {
-			if (!window.confirm(this.t('llmchat', 'Stop at 2048 MiB after sync? No RAM snapshot is written; files stay, but processes and the shell end.'))) {
+		stopWithoutSnapshot() {
+			if (!window.confirm(this.t('llmchat', 'Stop at {size} MiB after sync? No RAM snapshot is written; files stay, but processes and the shell end.', { size: this.memoryMiB }))) {
 				return
 			}
 			this.run(() => this.vm.stopVm(this.chat.activeProfile))

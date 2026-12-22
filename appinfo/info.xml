@@ -27,7 +27,7 @@ Features:
   position (with your browser's permission), and read-only access to your own Nextcloud (Unified
   Search, Collectives, files, PDF text) — no MCP server, no extra container, no app password needed
 * External MCP servers (Streamable HTTP, tools only) with token or OAuth 2.1 sign-in — proxied by
-  the server, so their tokens never reach the browser, and every call asks first
+  the server, so their tokens never reach the browser; calls follow the profile's tool approval setting
 * Skills: Markdown files in your own Files where you write down how a kind of question should be
   answered, which source to use and how the reply should look. Ships with a weather example that
   replaces a web search with one API call, fetched by your browser from a host you allowlisted
@@ -46,13 +46,14 @@ Features:
 * Profile export/import as JSON (never contains secrets)
 * Optional release-4 Linux VM: a shared local workspace per Nextcloud user and browser,
   interactive terminal, exec/bash tools and Nextcloud file transfers following the profile's tool approval setting.
+  Python, pip, virtualenv and nano are included; 1/2 CPU cores and 512/1024/2048/4096 MiB RAM are selectable.
   The VM is disabled by default; disks and snapshots stay in this browser and are never synchronized
   between devices. Networking is off by default; an optional WISP server decides which destinations are allowed.
 
 **Note:** API keys are stored encrypted on the server but are necessarily delivered to the browser,
 since that is where the request is made. Each user only ever sees their own key.
 	]]></description>
-	<version>4.1.0</version>
+	<version>4.2.0</version>
 	<!-- SPDX identifier, required for apps targeting Nextcloud 31+ -->
 	<licence>AGPL-3.0-or-later</licence>
 	<author>Markus Bergholz</author>

@@ -388,9 +388,11 @@ def build(args):
     smoke = read_json(work / "smoke-versions.json")
     host_tools = read_json(work / "host-tools.json")
     checks = smoke.get("checks", {})
-    for name in ("real_tools", "workspace", "transfer", "no_network", "persistence"):
+    for name in ("real_tools", "workspace", "transfer", "no_network", "persistence", "smp", "large_memory"):
         if checks.get(name) is not True:
             raise ValueError(f"smoke check failed or missing: {name}")
+    if smoke.get("smp_cpus") != 2 or smoke.get("memory_mib") != 4096:
+        raise ValueError("smoke test did not prove 2 CPUs with 4096 MiB")
     identities = smoke.get("identities", {})
     if identities.get("kw_distro") != pin["KW_DISTRO"] or identities.get("kw_image") != image_id:
         raise ValueError("guest distro identity files do not match the build pins")

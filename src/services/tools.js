@@ -70,15 +70,6 @@ export const MAX_QUESTIONS = 5
  */
 export const APPROVAL_TOOLS = ['location', 'web_fetch', 'nc_read', 'mcp', 'linux_vm', 'nc_vm_bridge']
 
-/**
- * Tools that ask even when the profile switched approval off (issue #11).
- *
- * An external MCP server is somebody else's code with somebody else's side
- * effects — a tool called `delete_branch` does what it says. VM and bridge
- * tools follow the profile's ordinary "ask before each tool call" setting.
- */
-export const MANDATORY_APPROVAL_TOOLS = ['mcp']
-
 const VM_FUNCTIONS = new Set(['vm_exec', 'vm_bash', 'vm_import_file', 'vm_export_file'])
 const FILE_VM_FUNCTIONS = new Set(['vm_import_file', 'vm_export_file'])
 // Approved normalized requests stay outside the model-controlled call object.
@@ -604,16 +595,6 @@ export function toolIdOf(functionName) {
  */
 export function needsApproval(functionName) {
 	return APPROVAL_TOOLS.includes(toolIdOf(functionName))
-}
-
-/**
- * Whether a call asks no matter what the profile says (issue #11).
- *
- * @param {string} functionName name from the tool call
- * @return {boolean} true for MCP tools; VM/bridge follows the profile setting
- */
-export function alwaysNeedsApproval(functionName) {
-	return MANDATORY_APPROVAL_TOOLS.includes(toolIdOf(functionName))
 }
 
 function toolUrl(path) {

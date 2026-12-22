@@ -354,7 +354,7 @@ class ArchiveTests(unittest.TestCase):
         (source / "dist/unkernel.wasm").write_bytes(b"kernel")
         image = b"image"
         image_hash = hashlib.sha256(image).hexdigest()
-        image_id = "kwroot-3.24.4-llmchat.1-deadbeef"
+        image_id = "kwroot-3.24.4-llmchat.2-deadbeef"
         (source / "vendor/build/distro/kwroot.erofs").write_bytes(image)
         (source / "vendor/build/distro/kwroot.id").write_text(image_id + "\n")
         (source / "vendor/build/distro/distros.json").write_text(json.dumps({
@@ -370,8 +370,10 @@ class ArchiveTests(unittest.TestCase):
             "identities": {"kw_distro": "kwroot", "kw_image": image_id},
             "wasm_imports": ["wasm_sync_begin", "wasm_sync_end"],
             "sync": {"returned": True, "reported": True},
+            "smp_cpus": 2,
+            "memory_mib": 4096,
             "checks": {"real_tools": True, "workspace": True, "transfer": True,
-                       "no_network": True, "persistence": True},
+                       "no_network": True, "persistence": True, "smp": True, "large_memory": True},
         }))
         (out / f"unkernel-sdk-{pin['UNKERNEL_VERSION']}.tgz").write_bytes(b"sdk")
         (out / "notices/NOTICES.md").write_text("notices\n")
@@ -432,7 +434,7 @@ class ArchiveTests(unittest.TestCase):
         previous.write_text(json.dumps(value))
         image = b"image-2"
         image_hash = hashlib.sha256(image).hexdigest()
-        image_id = "kwroot-3.24.4-llmchat.1-cafebabe"
+        image_id = "kwroot-3.24.4-llmchat.2-cafebabe"
         smoke_path = work / "smoke-versions.json"
         smoke = json.loads(smoke_path.read_text())
         smoke["identities"]["kw_image"] = image_id
@@ -714,14 +716,42 @@ class ReleaseCheckTests(unittest.TestCase):
         sidecars["corresponding-source-manifest.json"] = b'{"complete": true}\n'
         self.assert_invalid(files, "external sidecar (size|sha256) mismatch", sidecars=sidecars)
 
-    def test_runtime_migration_is_a_release_blocker(self):
-        for value in ("compatible", "kernel-update", "new-root-overlay", "new-disk-format"):
+    def test_unsupported_runtime_migrations_are_release_blockers(self):
+        for value in ("kernel-update", "new-root-overlay", "new-disk-format"):
             with self.subTest(migration=value):
                 files = release_files()
                 manifest = json.loads(files["assets/vm/manifest.json"])
                 manifest["migration"] = value
                 files["assets/vm/manifest.json"] = json.dumps(manifest).encode()
-                self.assert_invalid(files, "runtime migration is not implemented")
+                self.assert_invalid(files, "unsupported runtime migration")
+
+    def test_compatible_migration_requires_a_complete_consistent_plan(self):
+        files = release_files()
+        manifest = json.loads(files["assets/vm/manifest.json"])
+        manifest["migration"] = "compatible"
+        files["assets/vm/manifest.json"] = json.dumps(manifest).encode()
+        self.assert_invalid(files, "compatible-image-update")
+
+        manifest.update(diskformat="r4", **{"kw-distro": "kwroot", "kw-image": "kwroot-new"})
+        manifest["migration_policy"] = {
+            "type": "compatible-image-update",
+            "previous_diskformat": "r4",
+            "new_diskformat": "r4",
+            "previous_kw-distro": "kwroot",
+            "new_kw-distro": "kwroot",
+            "previous_kw-image": "kwroot-old",
+            "new_kw-image": "kwroot-new",
+            "previous_kernel_sha256": "0" * 64,
+            "new_kernel_sha256": manifest["kernel"]["sha256"],
+            "kernel_changed": True,
+            "invalidate_snapshots": True,
+        }
+        files["assets/vm/manifest.json"] = json.dumps(manifest).encode()
+        self.run_check(files)
+
+        manifest["migration_policy"]["new_kw-image"] = "different-image"
+        files["assets/vm/manifest.json"] = json.dumps(manifest).encode()
+        self.assert_invalid(files, "invalid kw-image history")
 
     def test_tarball_size_limit_is_hard_and_configurable(self):
         self.assertEqual(release_check.DEFAULT_TARBALL_MAX_BYTES, 128 * 1024 * 1024)
@@ -1053,7 +1083,7 @@ esac
         pack("compatible")
         denied = self.run_release(root, {"VM_ASSETS_FROM": str(previous)})
         self.assertNotEqual(denied.returncode, 0)
-        self.assertIn("not migration 'none'", denied.stderr)
+        self.assertIn("manifest", denied.stderr)
 
     def test_release_requires_explicit_history_and_initial_opt_in(self):
         root = self.release_fixture()
@@ -1382,7 +1412,7 @@ class MetadataTests(unittest.TestCase):
             packages = {row[0]: row for row in rows}
             self.assertEqual(packages["busybox"][1], "1.37.0-r32")
             self.assertEqual(packages["zlib"][1], "1.4-r0")
-            for name in ("python3", "bash", "jq", "curl", "apk-tools", "alpine-baselayout"):
+            for name in ("python3", "bash", "jq", "curl", "py3-pip", "py3-virtualenv", "nano", "apk-tools", "alpine-baselayout"):
                 self.assertIn(name, packages)
             notices = (out / "NOTICES.md").read_text()
             self.assertIn("pr #340", notices)

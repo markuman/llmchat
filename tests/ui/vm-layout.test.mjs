@@ -26,7 +26,7 @@ test('vm dock lives in the vertical workspace instead of beside the chat', () =>
 test('open terminal consumes the remaining width and height', () => {
 	assert.match(dock, /\.vm-dock--open\s*\{[^}]*flex:\s*1 1 auto;[^}]*min-width:\s*0;[^}]*min-height:\s*0;/s)
 	assert.match(dock, /\.vm-dock\.vm-dock--open \.vm-dock__panel\s*\{[^}]*flex:\s*1 1 auto;[^}]*height:\s*auto;[^}]*max-height:\s*none;/s)
-	assert.match(terminal, /\.vm-terminal__view\s*\{[^}]*box-sizing:\s*border-box;/s)
+	assert.match(terminal, /\.vm-terminal__view :deep\(\.xterm\)\s*\{[^}]*box-sizing:\s*border-box;[^}]*padding:\s*6px;/s)
 
 	const desktopOverride = dock.match(/\.vm-dock\.vm-dock--open \.vm-dock__panel\s*\{([^}]*)\}/s)?.[1]
 	const basePanel = dock.match(/\.vm-dock__panel\s*\{([^}]*)\}/s)?.[1]
@@ -39,6 +39,15 @@ test('open terminal consumes the remaining width and height', () => {
 		> selectorSpecificity('.vm-dock__panel'),
 		'open override must beat the base panel regardless of source order',
 	)
+})
+
+test('vm resource choices default to one CPU and 512 MiB', () => {
+	const settings = readFileSync(new URL('../../src/components/VmTab.vue', import.meta.url), 'utf8')
+	assert.match(settings, /cpuCounts:\s*\[1, 2\]/)
+	assert.match(settings, /memorySizes:\s*\[512, 1024, 2048, 4096\]/)
+	assert.match(settings, /cpus:\s*1,\s*\n\s*memory:\s*512,/)
+	assert.match(settings, /vm_cpu_count:\s*this\.form\.cpus/)
+	assert.match(settings, /vm_memory_mib:\s*this\.form\.memory/)
 })
 
 test('a closed dock takes no room, the composer button opens it on every screen', () => {

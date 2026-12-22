@@ -79,8 +79,6 @@ registerHooks({
 
 const {
 	APPROVAL_TOOLS,
-	MANDATORY_APPROVAL_TOOLS,
-	alwaysNeedsApproval,
 	confirmToolCall,
 	executeTool,
 	needsApproval,
@@ -175,13 +173,8 @@ test('vm definitions require effective VM and additional bridge permission', () 
 		['vm_exec', 'vm_bash', 'vm_import_file', 'vm_export_file'],
 	)
 	assert.deepEqual(toolDefinitionsFor(['nc_vm_bridge'], { vm: true, vmBridge: true }), [])
-	assert.deepEqual(MANDATORY_APPROVAL_TOOLS, ['mcp'])
-	for (const id of ['linux_vm', 'nc_vm_bridge']) {
+	for (const id of ['location', 'mcp', 'linux_vm', 'nc_vm_bridge']) {
 		assert.ok(APPROVAL_TOOLS.includes(id))
-		assert.equal(MANDATORY_APPROVAL_TOOLS.includes(id), false)
-	}
-	for (const name of ['vm_exec', 'vm_bash', 'vm_import_file', 'vm_export_file']) {
-		assert.equal(alwaysNeedsApproval(name), false)
 	}
 })
 
@@ -519,7 +512,6 @@ test('location tool returns coordinates, asks first and reports a refusal to the
 	})
 
 	assert.equal(needsApproval('get_current_location'), true)
-	assert.equal(alwaysNeedsApproval('get_current_location'), false)
 	assert.deepEqual(toolDefinitionsFor(['location']).map((entry) => entry.function.name), ['get_current_location'])
 
 	setGeolocation((success) => success({ coords: { latitude: 52.52, longitude: 13.405, accuracy: 30 }, timestamp: 0 }))

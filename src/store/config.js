@@ -43,6 +43,7 @@ function safeState(key, fallback) {
 export const VM_SETTING_DEFAULTS = Object.freeze({
 	vm_enabled: false,
 	vm_memory_mib: 512,
+	vm_cpu_count: 1,
 	vm_idle_minutes: 10,
 	vm_network: 'off',
 	vm_wisp_url: '',
@@ -94,9 +95,12 @@ export function normalizeSettings(raw = {}) {
 	// The retired destination-rule setting is never exposed or used again.
 	delete settings.vm_network_allowlist
 	settings.vm_enabled = source.vm_enabled === true
-	settings.vm_memory_mib = [256, 512, 1024, 2048].includes(source.vm_memory_mib)
+	settings.vm_memory_mib = [512, 1024, 2048, 4096].includes(source.vm_memory_mib)
 		? source.vm_memory_mib
 		: VM_SETTING_DEFAULTS.vm_memory_mib
+	settings.vm_cpu_count = [1, 2].includes(source.vm_cpu_count)
+		? source.vm_cpu_count
+		: VM_SETTING_DEFAULTS.vm_cpu_count
 	settings.vm_idle_minutes = Number.isInteger(source.vm_idle_minutes)
 		&& source.vm_idle_minutes >= 0 && source.vm_idle_minutes <= 1440
 		? source.vm_idle_minutes

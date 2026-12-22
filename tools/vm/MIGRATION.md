@@ -7,11 +7,11 @@ löscht niemals eine disk, ein upper oder `discarded-*`.
 ## historie ist pflicht
 
 - ein update mit vorhandenem `assets/vm/manifest.json` braucht das vorherige
-  manifest. `make vm-assets` kopiert es vor dem löschen nach
-  `.cache/vm-previous-manifest.json` und übergibt es als `PREVIOUS_MANIFEST`.
+  manifest ausdrücklich als `PREVIOUS_MANIFEST` außerhalb von `assets/`.
+  `make vm-assets` kopiert es vor dem löschen in eine temporäre cache-datei.
   das gilt auch, wenn tools neuer sind oder `--verify` fehlschlägt.
-- `build-release.sh` sichert ein vorhandenes manifest vor `make clean` nach
-  `.cache/vm-release-previous-manifest.json` und übergibt es ebenfalls.
+- `build-release.sh` verlangt denselben expliziten pfad und sichert die datei
+  vor `make clean` in eine temporäre datei.
 - ein direkter generator-aufruf für ein update braucht `--previous ALT.json`;
   `build.sh` nimmt dafür `PREVIOUS_MANIFEST=ALT.json`. fehlt die historie,
   bricht der build ab, statt ein initial-release vorzutäuschen.
@@ -35,7 +35,7 @@ VM_ALLOW_INITIAL_R4=1 tools/vm/build.sh /leeres/ausgabe   # nur initial
 | --- | --- | --- | --- |
 | alle identitäten einschließlich kernel gleich, previous vorhanden | `none` | `none` | kein migrationsbedarf, keine snapshot-invalidierung. |
 | nur kernel-hash anders | `kernel-update` | `kernel-update` | alter ram-snapshot ist inkompatibel; expliziter kernel-migrationspfad nötig. |
-| gleiches `diskformat` und `kw-distro`, anderes `kw-image` | `compatible-image-update` | `compatible` | upper/work und `/data/workspace` bleiben; snapshots werden invalidiert. eine kopierte paketdatenbank im upper muss ausdrücklich mit `apk` angeglichen werden. |
+| gleiches `diskformat` und `kw-distro`, anderes `kw-image` | `compatible-image-update` | `compatible` | upper/work und `/data/workspace` bleiben; snapshots werden invalidiert und frisch gebootet. `upper=data` und neue lower-identität sind pflicht; safe-mode oder eine nicht abgeglichene apk-datenbank im upper bricht ab. |
 | gleiches `diskformat`, anderes `kw-distro` | `new-root-overlay` | `new-root-overlay` | frisches upper/work, `/data/workspace` bleibt; altes upper bleibt als rollback. snapshots werden invalidiert. |
 | anderes `diskformat` | `manual-export-import-required` | `new-disk-format` | fail-closed: platz und integrität prüfen, export/import ausdrücklich bestätigen; alte disk bleibt unverändert. |
 | kein previous, explizites initial opt-in | `new-root-overlay` | `none` | nur mit `initial_r4: true`; snapshots werden invalidiert und ein neues upper wird ausdrücklich erzeugt. |
@@ -52,14 +52,19 @@ snapshots invalidieren und das neue kernel/image-paar zuerst ohne benutzerdisk t
 
 ## aktueller runtime-stand
 
-der service akzeptiert zum booten ausschließlich `migration: "none"`:
+der service akzeptiert `migration: "none"` und den einen fall `migration: "compatible"`:
 
 - initial nur mit `initial_r4: true` und passender initial-`new-root-overlay`-policy;
-- beim update nur mit previous-history, deren disk-, distro-, image- und kernel-identitäten
-  exakt zum aktuellen manifest passen und deren plan tatsächlich `none` ist.
+- unveränderte updates mit previous-history, deren identitäten exakt zum manifest passen;
+- kompatible image-updates mit vollständiger previous/new-history für diskformat, distro,
+  image und kernel. workspace und root-overlay bleiben erhalten, alte ram-snapshots werden
+  verworfen und der nächste zugang bootet frisch. der guest muss `upper=data` und die
+  neue lower-identität melden; upstream-safe-mode bricht ab. eine vorhandene, nicht
+  abgeglichene apk-datenbank im upper stoppt den start ebenfalls, statt paketstände
+  still zu mischen.
 
-`kernel-update`, `compatible`, `new-root-overlay`, `new-disk-format` und unbekannte
-werte werden vor worker-/disk-zugriff abgelehnt. das ist eine fail-closed-grenze,
-**keine abgeschlossene migration**. jeder dieser fälle braucht zuerst einen geprüften,
-versionierten migrationspfad und eine ausdrückliche benutzerbestätigung. insbesondere
-darf ein neuer lower nicht still über eine alte upper-paketdatenbank gelegt werden.
+`kernel-update`, `new-root-overlay`, `new-disk-format`, unbekannte werte und inkonsistente
+compatible-historien werden vor worker-/disk-zugriff abgelehnt. das ist eine
+fail-closed-grenze. diese fälle brauchen einen eigenen geprüften migrationspfad und eine
+explizite benutzerbestätigung; ein neuer lower darf nicht still über eine unbekannte
+upper-paketdatenbank gelegt werden.

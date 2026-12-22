@@ -57,7 +57,11 @@ namespace OCP\AppFramework\Http {
 	class TemplateResponse {
 		private ?ContentSecurityPolicy $csp = null;
 		private ?FeaturePolicy $featurePolicy = null;
+		public array $headers = [];
 		public function __construct(...$args) {
+		}
+		public function addHeader(string $name, string $value): void {
+			$this->headers[$name] = $value;
 		}
 		public function setContentSecurityPolicy(ContentSecurityPolicy $csp): void {
 			$this->csp = $csp;
@@ -259,9 +263,11 @@ namespace {
 		$response = $controller->index();
 		$csp = $response->getContentSecurityPolicy();
 		checkVmPage($csp !== null && $csp->wasmAllowed, 'WASM CSP missing');
-		checkVmPage($csp?->workerDomains === ["'self'"], 'same-origin worker CSP missing');
+		checkVmPage($csp?->workerDomains === ["'self'", 'blob:'], 'same-origin worker CSP missing');
 		checkVmPage($csp?->connectDomains === [], 'offline page gained a connect source');
 		checkVmPage($initialState->values['vm_manifest'] === [], 'missing manifest fallback is not empty');
+		checkVmPage($response->headers['Cross-Origin-Opener-Policy'] === 'same-origin', 'COOP missing for optional SMP');
+		checkVmPage($response->headers['Cross-Origin-Embedder-Policy'] === 'credentialless', 'COEP missing for optional SMP');
 	});
 
 	runVmPageTest('the browser may ask for the position, but only for this origin', static function (): void {
@@ -291,7 +297,7 @@ namespace {
 		checkVmPage($csp?->connectDomains === $expected, 'connect-src mismatch: ' . json_encode($csp?->connectDomains));
 		checkVmPage(!in_array('https://guest.example', $csp?->connectDomains ?? [], true), 'guest target leaked into CSP');
 		checkVmPage($csp?->wasmAllowed === true, 'WASM CSP regressed with external sources');
-		checkVmPage($csp?->workerDomains === ["'self'"], 'worker CSP regressed with external sources');
+		checkVmPage($csp?->workerDomains === ["'self'", 'blob:'], 'worker CSP regressed with external sources');
 	});
 
 	runVmPageTest('master-off keeps a configured WISP origin out of connect-src', static function (): void {

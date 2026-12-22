@@ -56,7 +56,7 @@ for file in LICENSE LICENSE-MIT THIRD-PARTY.md; do
 done
 
 # VM_ASSETS_FROM=DIR reuses the VM assets of a published release byte for byte
-# (migration stays 'none'). DIR holds that release's three files:
+# (including its migration history). DIR holds that release's three files:
 # llmchat-X.tar.gz, llmchat-X-corresponding-source.tar.gz and
 # llmchat-X-corresponding-source-manifest.json, plus the unkernel-sdk-*.tgz that
 # the manifest lists (not part of the app tarball). No VM rebuild happens.
@@ -131,8 +131,8 @@ if [[ -n "$reuse" ]]; then
 	for file in "$reuse"/unkernel-sdk-*.tgz; do
 		[[ -f "$file" ]] && cp "$file" assets/vm/
 	done
-	[[ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["migration"])' assets/vm/manifest.json)" == none ]] || {
-		echo "reused VM manifest is not migration 'none'" >&2
+	[[ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["migration"])' assets/vm/manifest.json)" =~ ^(none|compatible)$ ]] || {
+		echo "reused VM manifest has an unsupported migration" >&2
 		exit 1
 	}
 elif [[ -n "$previous" ]]; then

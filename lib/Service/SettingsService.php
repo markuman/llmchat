@@ -38,6 +38,7 @@ class SettingsService {
 		'skills_enabled' => false,
 		'vm_enabled' => false,
 		'vm_memory_mib' => 512,
+		'vm_cpu_count' => 1,
 		'vm_idle_minutes' => 10,
 		'vm_network' => 'off',
 		'vm_wisp_url' => '',
@@ -46,6 +47,7 @@ class SettingsService {
 	private const VM_SETTINGS = [
 		'vm_enabled',
 		'vm_memory_mib',
+		'vm_cpu_count',
 		'vm_idle_minutes',
 		'vm_network',
 		'vm_wisp_url',
@@ -124,7 +126,8 @@ class SettingsService {
 			'default_profile_id' => (int)$raw,
 			'max_tool_rounds' => self::clampToolRounds((int)$raw),
 			'vm_enabled' => $raw === '1',
-			'vm_memory_mib' => in_array($raw, ['256', '512', '1024', '2048'], true) ? (int)$raw : 512,
+			'vm_memory_mib' => in_array($raw, ['512', '1024', '2048', '4096'], true) ? (int)$raw : 512,
+			'vm_cpu_count' => in_array($raw, ['1', '2'], true) ? (int)$raw : 1,
 			'vm_idle_minutes' => $this->castIdleMinutes($raw),
 			'vm_network' => match ($raw) {
 				'off', 'wisp' => $raw,
@@ -165,8 +168,13 @@ class SettingsService {
 				}
 				return $value;
 			case 'vm_memory_mib':
-				if (!is_int($value) || !in_array($value, [256, 512, 1024, 2048], true)) {
-					throw new BadRequestException('vm_memory_mib must be one of 256, 512, 1024, 2048');
+				if (!is_int($value) || !in_array($value, [512, 1024, 2048, 4096], true)) {
+					throw new BadRequestException('vm_memory_mib must be one of 512, 1024, 2048, 4096');
+				}
+				return $value;
+			case 'vm_cpu_count':
+				if (!is_int($value) || !in_array($value, [1, 2], true)) {
+					throw new BadRequestException('vm_cpu_count must be 1 or 2');
 				}
 				return $value;
 			case 'vm_idle_minutes':

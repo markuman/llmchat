@@ -75,8 +75,8 @@ THE SOFTWARE.
 
 ## alpine and other VM components
 
-The reproducible recipe pins Alpine, busybox, Python, bash, jq, curl, their
-dependencies, the toolchain and all other guest components. Package-specific
+The reproducible recipe pins Alpine, busybox, Python, pip, virtualenv, nano, bash,
+jq, curl, their dependencies, the toolchain and all other guest components. Package-specific
 copyright and license texts are collected in `assets/vm/notices/`; the
 package list is `assets/vm/notices/packages.tsv`. The corresponding-source
 archive contains the exact upstream sources and patches used for the

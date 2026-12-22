@@ -5,6 +5,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+## 4.2.0 – 2026-12-22
+
+### Added
+- **Updated Linux VM image.** The new `llmchat.2` image includes `pip3`, `virtualenv` and `nano`;
+  the smoke test also creates a virtual environment and checks pip inside it.
+- **Selectable VM resources.** Choose 1 or 2 CPU cores and 512, 1024, 2048 or 4096 MiB RAM.
+  Defaults remain 1 CPU and 512 MiB. Two CPUs require cross-origin isolation and fail explicitly
+  instead of silently falling back to one CPU.
+- **Compatible VM image updates.** Workspace and the existing root overlay are retained while old
+  RAM snapshots are discarded. Safe mode or an unreconciled upper apk database stops the boot;
+  kernel-only, root-overlay and disk-format migrations remain fail-closed.
+
+### Changed
+- MCP calls now follow the profile's **Ask before each tool call** setting, like current-position,
+  VM and Nextcloud bridge calls, instead of always opening a separate approval dialog.
+- RAM snapshots are disabled at 2048 MiB and above; idle stops after `sync()` and the next access
+  boots fresh with files intact.
+
+### Fixed
+- The terminal's last line is no longer clipped: xterm's fit addon now accounts for the padding
+  when calculating rows.
+
 ## 4.1.0 – 2026-12-22
 
 ### Added

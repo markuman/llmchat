@@ -30,15 +30,19 @@ const dataFile = path.join(temporary, "data.img");
 await sdk.createImageFromKwsparse(dataFile, template);
 let vm;
 let running = false;
+let smokeCpus = 1;
+let smokeMemoryMiB = 512;
 
 async function boot() {
     vm = await sdk.createKernel({
-        kernel: module,
+        // A precompiled UP module cannot gain SMP later. Let the SDK load the
+        // bundle for the second boot so it applies the bundled SMP patch.
+        kernel: smokeCpus > 1 ? path.resolve(sdkDir, "unkernel.wasm") : module,
         distro: path.resolve(imageFile),
         disks: [{ kind: "file", path: dataFile }],
-        memoryMiB: 512,
+        memoryMiB: smokeMemoryMiB,
         memoryFallbackMiB: [],
-        cpus: 1,
+        cpus: smokeCpus,
         worker: false,
         jit: true,
         log: message => console.error(message),
@@ -66,10 +70,13 @@ let identities;
 try {
     await boot();
     assert.equal(vm.distro?.label, "kwroot");
-    for (const tool of ["python3", "bash", "jq", "curl"]) {
+    for (const tool of ["python3", "bash", "jq", "curl", "pip3", "virtualenv", "nano"]) {
         const result = await exec(tool, ["--version"]);
         commands[tool] = result.stdout.trim().split("\n")[0];
     }
+    await exec("python3", ["-m", "venv", "--help"]);
+    await exec("virtualenv", ["/workspace/test-venv"]);
+    await exec("/workspace/test-venv/bin/python", ["-m", "pip", "--version"]);
     assert.equal((await exec("sh", ["-c", "command -v curl"])).stdout.trim(), "/usr/bin/curl");
     assert.equal((await exec("sh", ["-c", "command -v bash"])).stdout.trim(), "/bin/bash");
     await exec("sh", ["-c", "test ! -e /usr/local/bin/curl && test ! -e /sys/class/net/eth0"]);
@@ -155,12 +162,24 @@ try {
     checks.persistence = true;
     await poweroff();
 
+    smokeCpus = 2;
+    smokeMemoryMiB = 4096;
+    await boot();
+    assert.equal(vm.stats().cpus, 2, "SMP kernel fell back to one CPU");
+    assert.equal(vm.memoryMiB, 4096);
+    assert.equal((await exec("nproc")).stdout.trim(), "2");
+    checks.smp = true;
+    checks.large_memory = true;
+    await poweroff();
+
     const output = {
         commands,
         kernel,
         identities,
         wasm_imports: wasmImports,
         sync,
+        smp_cpus: smokeCpus,
+        memory_mib: smokeMemoryMiB,
         checks,
     };
     mkdirSync(path.dirname(path.resolve(outputFile)), { recursive: true });

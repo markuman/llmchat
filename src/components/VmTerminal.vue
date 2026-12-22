@@ -604,8 +604,6 @@ export default {
 }
 
 .vm-terminal__view {
-	box-sizing: border-box;
-	padding: 6px;
 	outline: none;
 }
 
@@ -615,6 +613,9 @@ export default {
 }
 
 .vm-terminal__view :deep(.xterm) {
+	box-sizing: border-box;
 	height: 100%;
+	/* FitAddon subtracts this padding when calculating the terminal rows. */
+	padding: 6px;
 }
 </style>

@@ -6,6 +6,8 @@
 
 /* eslint @stylistic/max-statements-per-line: off, jsdoc/require-jsdoc: off, jsdoc/require-param: off, jsdoc/require-param-description: off, jsdoc/require-param-type: off */
 
+import { isCompatibleImageUpdate } from './vmImage.js'
+
 export const VM_WORKER_OUTPUT_CHARS = 24_000
 export const VM_WORKER_SCRIPT_BYTES = 64 * 1024
 export const VM_WORKER_INPUT_BYTES = 64 * 1024
@@ -26,7 +28,9 @@ const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 const SMALL_BYTES = 4096
 const MAX_TEMPLATE_BYTES = 64 * 1024 * 1024
-const MEMORY_SIZES = new Set([256, 512, 1024, 2048])
+const MEMORY_SIZES = new Set([512, 1024, 2048, 4096])
+const CPU_COUNTS = new Set([1, 2])
+const MAX_SNAPSHOT_MEMORY_MIB = 1024
 const LIFECYCLE_GENERATION = new Set(['boot', 'restore', 'reset', 'stop'])
 const LIFECYCLE_RPC = new Set(['boot', 'restore', 'reset', 'stop', 'snapshot'])
 const IMMEDIATE_RPC = new Set(['cancel'])
@@ -146,19 +150,21 @@ function normalizeFilePayload(payload, direction) {
 
 function networkSettings(payload) {
 	if (!MEMORY_SIZES.has(payload.memoryMiB)) { throw new Error('invalid vm memory size') }
+	const cpuCount = payload.cpuCount ?? 1
+	if (!CPU_COUNTS.has(cpuCount)) { throw new Error('invalid vm cpu count') }
 	const requestedNetwork = payload.network
 	const network = requestedNetwork === 'allowlist' ? 'wisp' : requestedNetwork
 	if (!['off', 'wisp'].includes(network)) { throw new Error('invalid vm network mode') }
-	if (network === 'off') { return { memoryMiB: payload.memoryMiB, network: 'off' } }
+	if (network === 'off') { return { memoryMiB: payload.memoryMiB, cpuCount, network: 'off' } }
 	if (typeof payload.wispUrl !== 'string' || payload.wispUrl === '') { throw new Error('wisp mode needs a wisp url') }
 	const wisp = new URL(payload.wispUrl)
 	if (wisp.protocol !== 'wss:' || wisp.username || wisp.password || wisp.hash) { throw new Error('invalid vm wisp url') }
 	// Destination policy belongs to the WISP server, not to this worker.
-	return { memoryMiB: payload.memoryMiB, network: 'wisp', wispUrl: wisp.href }
+	return { memoryMiB: payload.memoryMiB, cpuCount, network: 'wisp', wispUrl: wisp.href }
 }
 
 function validateManifest(manifest) {
-	if (!manifest || manifest.diskFormat !== 'r4' || manifest.migration !== 'none'
+	if (!manifest || manifest.diskFormat !== 'r4' || !['none', 'compatible'].includes(manifest.migration)
 		|| (manifest.initialR4 !== undefined && typeof manifest.initialR4 !== 'boolean') || !manifest.migrationPolicy
 		|| typeof manifest.migrationPolicy !== 'object' || Array.isArray(manifest.migrationPolicy)) {
 		throw new Error('unsupported vm disk/image format or migration')
@@ -174,8 +180,12 @@ function validateManifest(manifest) {
 		&& policy.previousKwImage === manifest.image?.kwImage
 		&& policy.previousKernelSha256 === manifest.kernel?.sha256
 		&& policy.kernelChanged === false && policy.invalidateSnapshots === false
-	if (!initial && !unchangedUpdate) {
-		throw new Error('vm manifest migration none requires explicit initial_r4 or previous manifest history')
+	const compatibleUpdate = isCompatibleImageUpdate(manifest)
+	if (!initial && !unchangedUpdate && !compatibleUpdate) {
+		throw new Error('vm manifest migration requires explicit initial_r4 or valid previous manifest history')
+	}
+	if (manifest.migration !== 'none' && manifest.initialR4) {
+		throw new Error('initial_r4 manifest cannot require a migration')
 	}
 	for (const asset of [manifest.sdk, manifest.kernel, manifest.image, manifest.dataDiskTemplate]) {
 		if (!asset || !/^https?:\/\//.test(asset.url) || !/^[0-9a-f]{64}$/.test(asset.sha256)
@@ -346,7 +356,7 @@ export function snapshotCompatibilityError(meta, { manifest, settings, owner, di
 		|| typeof meta.kernelFingerprint !== 'string' || !meta.kernelFingerprint) { return 'snapshot kernel does not match the manifest' }
 	if (meta.distroSha256 !== manifest.image.sha256 || meta.kwDistro !== manifest.image.kwDistro
 		|| meta.kwImage !== manifest.image.kwImage) { return 'snapshot distro does not match the manifest' }
-	if (meta.memoryMiB !== settings.memoryMiB || meta.cpus !== 1) { return 'snapshot memory or cpu count changed' }
+	if (meta.memoryMiB !== settings.memoryMiB || meta.cpus !== (settings.cpuCount ?? 1)) { return 'snapshot memory or cpu count changed' }
 	if (!meta.disk || meta.disk.name !== disk.name || meta.disk.format !== disk.format
 		|| meta.disk.identity !== disk.identity || meta.disk.uid !== disk.uid
 		|| meta.disk.generation !== disk.generation) { return 'snapshot data disk changed' }
@@ -550,6 +560,8 @@ export function createVmWorkerRuntime({
 		const ownGeneration = generation
 		const net = makeNet()
 		return {
+			// This runtime is already a dedicated worker. SMP starts nested CPU
+			// workers here; a second kernel worker would only complicate OPFS.
 			worker: false,
 			kernel: boot.manifest.kernel.url,
 			kernelFetch: { cache: 'force-cache' },
@@ -562,7 +574,7 @@ export function createVmWorkerRuntime({
 			disks: [disk],
 			memoryMiB: boot.settings.memoryMiB,
 			memoryFallbackMiB: [],
-			cpus: 1,
+			cpus: boot.settings.cpuCount,
 			jit: true,
 			...(net ? { net } : {}),
 			...(restore ? { restore } : {}),
@@ -618,7 +630,13 @@ sync`
 
 	async function initializeKernel(signal) {
 		if (kernel.memoryMiB !== boot.settings.memoryMiB) { throw new Error('kernel used an unexpected memory size') }
-		if (kernel.stats().cpus !== 1) { throw new Error('kernel did not preserve the one-cpu limit') }
+		if (kernel.stats().cpus !== boot.settings.cpuCount) {
+			throw new Error(`kernel did not preserve the requested ${boot.settings.cpuCount}-cpu configuration`)
+		}
+		if (boot.settings.cpuCount === 2) {
+			const cpus = await checkedExec('nproc', [], { user: 1000, cwd: '/workspace', signal })
+			if (String(cpus.stdout).trim() !== '2') { throw new Error('the guest did not bring the second CPU online') }
+		}
 		if (kernel.distro?.label !== 'kwroot'
 			|| (kernel.distro?.distro !== undefined && kernel.distro.distro !== boot.manifest.image.kwDistro)
 			|| (kernel.distro?.image !== undefined && kernel.distro.image !== boot.manifest.image.kwImage)
@@ -633,6 +651,20 @@ sync`
 		if (String(distro.stdout).trim() !== boot.manifest.image.kwDistro
 			|| String(image.stdout).trim() !== boot.manifest.image.kwImage) {
 			throw new Error('guest distro identity files do not match the manifest')
+		}
+		if (boot.manifest.migration === 'compatible') {
+			const overlay = await checkedExec('cat', ['/run/kw-base'], { user: 'root', cwd: '/', signal })
+			if (!String(overlay.stdout).split('\n').includes('upper=data')) {
+				throw new Error('updated image booted in safe mode instead of retaining the root overlay')
+			}
+			const lower = await checkedExec('cat', ['/data/distros/kwroot/lower'], { user: 'root', cwd: '/', signal })
+			if (String(lower.stdout).trim() !== boot.manifest.image.kwImage) {
+				throw new Error('root overlay history does not match the updated image')
+			}
+			const apk = await checkedExec('sh', ['-c', 'if [ -e /data/distros/kwroot/upper/etc/apk ]; then echo present; else echo absent; fi'], { user: 'root', cwd: '/', signal })
+			if (String(apk.stdout).trim() === 'present') {
+				throw new Error('compatible image update requires explicit apk database reconciliation in the root overlay')
+			}
 		}
 		await checkedExec('sh', ['-c', SMOKE_SCRIPT], { user: 1000, cwd: '/workspace', signal })
 		if (await kernel.sync({ timeout: VM_WORKER_HANDSHAKE_MS }) !== true) { throw new Error('persistent disk sync failed after the opfs smoke test') }
@@ -804,7 +836,8 @@ sync`
 		const bytes = new Uint8Array(await record.blob.arrayBuffer())
 		if (bytes.byteLength !== record.blob.size) { throw snapshotEncodingError('blob changed while reading') }
 		const decoded = sdk.decodeSnapshot(bytes)
-		if (decoded.fingerprint !== record.meta.kernelFingerprint || (decoded.cpus ?? 1) !== 1) {
+		if (decoded.fingerprint !== record.meta.kernelFingerprint || (decoded.cpus ?? 1) !== (record.meta.cpus ?? 1)
+			|| (decoded.cpus ?? 1) !== boot.settings.cpuCount) {
 			throw new SnapshotCompatibilityError('decoded snapshot header does not match its metadata')
 		}
 		const decodedPtyIds = (decoded.ttys ?? []).map((tty) => tty.id)
@@ -836,6 +869,7 @@ sync`
 			restored,
 			terminals,
 			actualMemoryMiB: kernel.memoryMiB,
+			actualCpuCount: kernel.stats().cpus,
 			diskUsage: info?.bytes ?? diskDetails?.bytes ?? null,
 			snapshotUsage: usage,
 			warning,
@@ -1459,7 +1493,7 @@ sync`
 				}
 				case 'snapshot': {
 					if (!kernel || activeFinite > 0 || snapshotting) { throw new Error('vm is not idle for a snapshot') }
-					if (boot.settings.memoryMiB === 2048) { throw new Error('ram snapshots are disabled at 2048 mib') }
+					if (boot.settings.memoryMiB > MAX_SNAPSHOT_MEMORY_MIB) { throw new Error('ram snapshots are disabled above 1024 mib') }
 					const terminals = payload.terminals ?? []
 					if (terminals.length > 1) { throw new Error('only one interactive pty is supported') }
 					for (const terminal of terminals) {

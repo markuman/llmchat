@@ -50,7 +50,7 @@ user-home oder unter `/run/user`; geerbte npm-/pnpm-config wird entfernt.
    versionierte `patches/read-ahead-test-sync.patch` angewendet, der nur die
    race-anfällige test-assertion synchronisiert und keinen produktcode ändert;
 3. gepinnte toolchain bereitstellen und `setup.sh --check` ausführen;
-4. UP-kernel mit JIT, datadisk und base-bundle bauen (`KW_SMP=0`, `KW_VK=0`, `KW_VA=0`);
+4. UP- und SMP-kernel mit JIT, datadisk und base-bundle bauen (`KW_SMP=1`, `KW_VK=0`, `KW_VA=0`);
 5. `test/block.test.ts`, den von obuild verlangten virgl-renderer und `kwroot.erofs` bauen;
 6. sdk mit Version `0.3.0-261213-6a1d57d` bauen und typen prüfen (diese build-version
    ist kein upstream-release; kernel, image und template kommen ausschließlich aus dem manifest);
@@ -61,17 +61,19 @@ user-home oder unter `/run/user`; geerbte npm-/pnpm-config wird entfernt.
 
 Der smoke-test verlangt die wasm-imports `wasm_sync_begin` und `wasm_sync_end`,
 `sync() === true` und einen positiven JS-sync-zähler. Er prüft außerdem echte
-`python3`/`bash`/`jq`/`curl`, `/workspace`, binäre transfers, symlink-abwehr,
-fehlendes eth0 und persistenz einschließlich unveränderter dateimodi.
+`python3`/`bash`/`jq`/`curl`/`pip3`/`virtualenv`/`nano`, eine echte virtualenv mit pip,
+`/workspace`, binäre transfers, symlink-abwehr, fehlendes eth0, persistenz einschließlich
+unveränderter dateimodi und einen zweiten boot mit nachgewiesenen 2 CPUs und 4096 MiB.
 
 ## custom-image
 
 `image/build.sh` wird als `guest/distro/kwroot/build.sh` in den extrahierten
 upstream-baum kopiert. Es verwendet das gepinnte Alpine-3.24.4-aarch64-minirootfs und
-installiert 40 apks offline aus `packages.lock`; apk führt dabei die paketskripte aus
+installiert 53 apks offline aus `packages.lock`; apk führt dabei die paketskripte aus
 und schreibt die paketdatenbank. Die direkte auswahl ist python3 3.14.11, bash 5.3.9,
-jq 1.8.2, curl 8.23.0 sowie doas/sudo-shim; alle abhängigigkeiten sind ebenfalls
-mit version, sha256, origin und aports-commit gepinntert.
+jq 1.8.2, curl 8.23.0, py3-pip 26.1.2, py3-virtualenv 21.3.3, nano 9.4 sowie
+doas/sudo-shim; alle abhängigigkeiten sind ebenfalls mit version, sha256, origin und
+aports-commit gepinntert.
 
 - `/workspace` ist ein symlink auf `/data/workspace`.
 - `llmchat-vm-init` läuft aus `/etc/inittab` vor `kwbox tty login` und `kwbox tty serve`.
@@ -167,9 +169,10 @@ sha256sum \
 ```
 
 alle drei versionierten dateien zusammen veröffentlichen und die sha256-ausgabe des
-builds als release-nachweis aufbewahren. `release_check.py` lässt bis zur implementierung
-der runtime-migration ausschließlich `migration: "none"` zu; `compatible`,
-`kernel-update`, `new-root-overlay` und `new-disk-format` sind release-blocker.
+builds als release-nachweis aufbewahren. `release_check.py` lässt unveränderte assets
+(`migration: "none"`) sowie einen vollständig belegten kompatiblen image-update
+(`migration: "compatible"`) zu. `kernel-update`, `new-root-overlay` und
+`new-disk-format` bleiben release-blocker.
 
 Ein rebuild mit vorhandenem `assets/vm/manifest.json` verlangt einen explizit angegebenen,
 außerhalb von `assets/` gespeicherten vorgänger. Es wird nichts still aus dem checkout als

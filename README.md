@@ -296,7 +296,7 @@ Off by default. Enabled per profile, individually — because they cost you very
 | 🌐 `web_fetch` | Nextcloud server | the URL | **yes** |
 | ☁️ `nc_read` | browser → this Nextcloud | nothing | **yes** |
 | 📓 `skills` | browser → hosts you allowed | the skill file it reads | no — see below |
-| 🔗 `mcp` | Nextcloud server → your MCP servers | arguments and results | **always** |
+| 🔗 `mcp` | Nextcloud server → your MCP servers | arguments and results | **yes** |
 
 With at least one enabled, the model runs a small agent loop — 3 to 7 tool rounds (a slider in
 the general settings, default 3, overridable per profile), then a final answer without tools. A
@@ -468,9 +468,9 @@ your own files.
   a popup, you sign in with the provider, the popup closes. Servers without dynamic registration
   take a manually registered client id; the settings show the redirect URI to register. Tokens are
   refreshed transparently, including refresh-token rotation.
-- **Every call asks first**, whatever the profile's approval switch says. An MCP server is somebody
-  else's code with somebody else's side effects, and a tool called `delete_branch` does what it
-  says. The dialog names the server and its URL.
+- **Approval follows the profile.** With **Ask before each tool call** enabled, every call asks
+  first and the dialog names the server and its URL. An MCP server is somebody else's code with
+  somebody else's side effects, and a tool called `delete_branch` does what it says.
 - **A server that is down does not take the chat with it.** Its tools are left out of that turn and
   the tool log says why. One that wants a sign-in in the middle of an answer is dropped for the rest
   of it, with a note pointing you at the settings, instead of a model retrying a 401.
@@ -513,9 +513,9 @@ A tool that silently fails at its actual job is worse than one that isn't there.
 
 ### 🛡️ Approval mode
 
-Before `web_fetch`, `nc_read` or `get_current_location` runs, you see the tool and its arguments. Declining hands the
-model an error; it carries on without them. MCP tools always ask, even with approval switched off
-in the profile.
+With **Ask before each tool call** enabled, you see the tool and its arguments before `web_fetch`,
+`nc_read`, `get_current_location`, MCP or VM tools run. Declining hands the model an error; it
+carries on without them. With the setting disabled, these tools run without a separate dialog.
 
 <img src="img/3-approval.png" alt="Approval dialog showing the exact URL the model wants to fetch, with Deny and Allow buttons" width="820">
 
@@ -631,22 +631,28 @@ The VM is **off by default**. Enable it in **Settings → Linux VM**, then grant
 (and optionally `nc_vm_bridge`) to a profile. `vm_exec`, `vm_bash`, import and export follow
 the profile's **Ask before each tool call** setting. When that setting is enabled, the command
 or transfer is shown in full before anything executes; when it is disabled, the normalized
-request is still prepared and authorized once by profile policy. MCP calls always ask.
+request is still prepared and authorized once by profile policy.
 
 * The terminal button in the composer opens the VM. Three views: chat only, both, terminal only.
   Drag the divider to resize, double-click it for equal halves.
 * The workspace is local to this browser storage context for the logged-in Nextcloud user.
   All VM-authorized chats there share it; another browser profile or device gets an independent
   VM, not a replica. Deleting chats does not delete the VM disk or snapshots.
-* The guest contains real `python3`, `bash`, `jq` and `curl`. `cwd` is not a sandbox: the
-  isolation boundary is the VM, which has no host mounts or Nextcloud credentials.
+* The guest contains real `python3`, `pip3`, `virtualenv`, `nano`, `bash`, `jq` and `curl`.
+  Choose 1 or 2 CPU cores and 512, 1024, 2048 or 4096 MiB RAM; defaults are 1 CPU and 512 MiB.
+  Two CPUs need cross-origin isolation (COOP/COEP), nested workers and `Atomics.waitAsync`; the
+  boot fails rather than silently using one CPU. `cwd` is not a sandbox: the isolation boundary
+  is the VM, which has no host mounts or Nextcloud credentials.
 * Networking is off by default. If you explicitly configure a `wss://` WISP URL, guest traffic
   goes through that server and the server decides which destinations are allowed; there is no
   browser-side host/port allowlist. Only use a WISP server you trust. It can see destination
   names, ports and unencrypted HTTP traffic; TLS remains end-to-end in the guest.
 * Snapshots can contain guest RAM, file contents, shell history and command arguments. They
   stay in the separate local snapshot database and are deleted only through the explicit VM
-  data-deletion action. At 2048 MiB, RAM snapshots are disabled; idle stop preserves files only.
+  data-deletion action. At 2048 MiB and above, RAM snapshots are disabled; idle stop preserves
+  files only. A compatible image update keeps the workspace and root overlay but discards old
+  RAM snapshots and requires a fresh boot with `upper=data` and matching lower identity.
+  Safe mode or an unreconciled apk database in the upper overlay stops the boot.
 * Browser support is feature-detected (WASM, BigInt, JSPI, memory64, OPFS and locks), not just
   a User-Agent check. The intended matrix is Chrome/Edge 137+, Firefox 153+ and Safari 27+
   (including iOS/iPadOS 27), with the production tarball on Nextcloud 34–36 as the release-test

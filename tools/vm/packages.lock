@@ -1,6 +1,6 @@
 # repo	name	version	datei	sha256	origin	aports-commit	lizenz
-# APKINDEX-sha256: 805741d8c4a72840dbcf6eff6da92bb8db5050841beb46fdfc2816d857a73ae2
-# wunschpakete: python3 bash jq curl doas=6.8.2-r8 doas-sudo-shim=0.2.0-r0; closure: apk 3.0.9 fetch --recursive.
+# APKINDEX-sha256: 2706d5bcb43e0636a0ed7b19db19fe04681e80a0d4dbef2dc6691abe27766767
+# wunschpakete: python3 bash jq curl doas=6.8.2-r8 doas-sudo-shim=0.2.0-r0 py3-pip py3-virtualenv nano; closure: apk 3.0.9 fetch --recursive.
 main	bash	5.3.9-r1	bash-5.3.9-r1.apk	95f4f976bdf2f4ca18ff41c32916eb6d7b12a0dae12504d55d04427460d6542f	bash	1522c3193610902d8493f9790a2755c11f21f26d	GPL-3.0-or-later
 main	brotli-libs	1.2.1-r0	brotli-libs-1.2.1-r0.apk	f802b9d5a329c216f02e73607cb8f662c434767e41686367ac0afcf6d0d45d64	brotli	8313352127992a9d82e2c2024494f6c38a4dffb4	MIT
 main	busybox	1.37.0-r32	busybox-1.37.0-r32.apk	eaeb4010d202044699cf0d58dcf4359bc05091d30cc32f1697daa984a7ec1d00	busybox	b52cea3aa8201f39769a614bd1a3d422eafc8a1c	GPL-2.0-only
@@ -27,9 +27,22 @@ main	libstdc++	15.2.0-r5	libstdc++-15.2.0-r5.apk	2302e766d4e4926038ec166ecb85837
 main	libunistring	1.4.2-r0	libunistring-1.4.2-r0.apk	58abfcbce2459071c505771a572a79953d6043d72b643ed0d5285ca39cdaf85c	libunistring	30d9f19340385b2cd16eaf1cc6a9a8b30c4afe1c	GPL-2.0-or-later OR LGPL-3.0-or-later
 main	mpdecimal	4.0.1-r0	mpdecimal-4.0.1-r0.apk	358959600f99f58deee30ca9089c7f6f0f1bd73cc0021e321a7dbf6f735935c6	mpdecimal	c0519b85456e9b838e3142e1d233aab0b433b476	BSD-2-Clause
 main	musl	1.2.6-r3	musl-1.2.6-r3.apk	2e17864102278d9049c3a56f1bceed9e8cf287065617e579325123443daed8a5	musl	8f79d39391b46d6dbf1800fb68b8212a21d5ee2e	MIT
+main	nano	9.4-r0	nano-9.4-r0.apk	36c6d2925a6b795250e9165a11dfe0d37aaadd51ba67fdd22a52924c3c9440fa	nano	9298583f446ee710d523c24b0092d23e19dc39d2	GPL-3.0-or-later
 main	ncurses-terminfo-base	6.6_p20260516-r0	ncurses-terminfo-base-6.6_p20260516-r0.apk	e0c546b9461bdce206a90bc720cb69aa4628b5a5b8d908c3e5084e00f28f6a9d	ncurses	2cee8a7328d061418336ad327b512d96bcd7bc5e	X11
 main	nghttp2-libs	1.70.0-r0	nghttp2-libs-1.70.0-r0.apk	7ef451f4dcdc065aa872c2f3c78b9d9bb4348caa5bcc70dee0c9e1fcf8e4c1fd	nghttp2	d5a34efc88bbe8d18737fda28125071c4aef8517	MIT
 main	oniguruma	6.9.10-r0	oniguruma-6.9.10-r0.apk	df2b17f23b16edb362db6cc4750c4e51afe91573616c2c123365b94fdec29036	oniguruma	31082e89063dfb6b02af0b38c46af803a118137a	BSD-2-Clause
+main	py3-distlib	0.4.0-r1	py3-distlib-0.4.0-r1.apk	40013d153f7e360461cedea833a16edcd3a48574e685292b5145a7b09a18e9c8	py3-distlib	e5228a5106b38ce04ffc90ab1262f3d9a032db01	PSF-2.0
+main	py3-distlib-pyc	0.4.0-r1	py3-distlib-pyc-0.4.0-r1.apk	fe85b5ddd965d943cd5de884209e362011fc0eb5906001b22c9862f684c6d06d	py3-distlib	e5228a5106b38ce04ffc90ab1262f3d9a032db01	PSF-2.0
+main	py3-filelock	3.29.0-r0	py3-filelock-3.29.0-r0.apk	47be7aa60d4ff2db2edbf51cfa0dbe39ebff83b350dfb2d611badfd2107e1b23	py3-filelock	04447e1aa6eba450cca196e016eeac62b992efdc	MIT
+main	py3-filelock-pyc	3.29.0-r0	py3-filelock-pyc-3.29.0-r0.apk	d2991f90bedf63bb05d7a35538811f068667e084b15f863e65f3828a6559a01a	py3-filelock	04447e1aa6eba450cca196e016eeac62b992efdc	MIT
+main	py3-pip	26.1.2-r1	py3-pip-26.1.2-r1.apk	4d38cd6478c664927df62c3412f33c2b6eec0727fa2d0e7dc23433ee3090e400	py3-pip	e0f4e680ff587b2a72f3c67fced49d1f048e8a8d	MIT
+main	py3-pip-pyc	26.1.2-r1	py3-pip-pyc-26.1.2-r1.apk	b63029148e81413e076f27e29ef856e2379b767bfd0a9ec966c9f0c7db0cc06f	py3-pip	e0f4e680ff587b2a72f3c67fced49d1f048e8a8d	MIT
+main	py3-platformdirs	4.9.6-r0	py3-platformdirs-4.9.6-r0.apk	4cedc3b0c26d14c7702ecb8fb68586425fbb6fdae7068488ee2ac8baf61bc3d5	py3-platformdirs	79715bd86cbb575ccde6b66cd229002175a038a9	MIT
+main	py3-platformdirs-pyc	4.9.6-r0	py3-platformdirs-pyc-4.9.6-r0.apk	bfe718c616048c076471228a6e85196a6de6f5d05a47d59d5c7af7a654f0207e	py3-platformdirs	79715bd86cbb575ccde6b66cd229002175a038a9	MIT
+main	py3-python-discovery	1.2.2-r0	py3-python-discovery-1.2.2-r0.apk	5d5b0fa2f07b2decc04f2a2f0a7ea945e53b569c0f19fea413abbb51f79730d4	py3-python-discovery	cbd86e110ef9447aaf39be38df2da76b2a735791	mit
+main	py3-python-discovery-pyc	1.2.2-r0	py3-python-discovery-pyc-1.2.2-r0.apk	b16ad27ed92c1a0fed2602716851d1d3bf914a021fe952fabaec65d7c60a0f66	py3-python-discovery	cbd86e110ef9447aaf39be38df2da76b2a735791	mit
+main	py3-virtualenv	21.3.3-r0	py3-virtualenv-21.3.3-r0.apk	a67cf8d3118421ac7dff2ba2d155aaced2eb8ec379486027bdeef7704011ca8f	py3-virtualenv	e4ed0a46f513456eccdb7abc08e5448bf6d60ff1	MIT
+main	py3-virtualenv-pyc	21.3.3-r0	py3-virtualenv-pyc-21.3.3-r0.apk	f84c80820547ea8eb33ae22906febd53da29ab5c57f218b350d8544a7e761ff1	py3-virtualenv	e4ed0a46f513456eccdb7abc08e5448bf6d60ff1	MIT
 main	pyc	3.14.11-r0	pyc-3.14.11-r0.apk	595ea6cbec4f76409209d3ea2d5b79e8bdc3433c90d8c063def09baec07bb31f	python3	a236c40e8ae87b0ec49acbff9ea31bca56d76add	PSF-2.0
 main	python3	3.14.11-r0	python3-3.14.11-r0.apk	430933ea0553f69f602f227f6784f80c3656277372b09db084c6a905dd403872	python3	a236c40e8ae87b0ec49acbff9ea31bca56d76add	PSF-2.0
 main	python3-ndbm	3.14.11-r0	python3-ndbm-3.14.11-r0.apk	f9ebeb83bc4def02b624853f09919ef076084aee09f9e4e63b3a76217e3297ef	python3-extra	e9a07d28ba515294bfd373ea418218f2553f19d7	PSF-2.0

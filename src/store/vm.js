@@ -44,6 +44,8 @@ export function initialVmState() {
 		terminal_error: null,
 		memory_mib: 512,
 		actual_memory_mib: null,
+		cpu_count: 1,
+		actual_cpu_count: null,
 		disk_usage: null,
 		snapshot_usage: null,
 		network_status: 'off',

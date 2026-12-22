@@ -148,21 +148,24 @@ namespace {
 		[$config, $controller] = vmControllerFixture();
 		$response = $controller->update(
 			vm_enabled: false,
+			vm_cpu_count: 2,
 			vm_idle_minutes: 0,
 			vm_network: 'off',
 			vm_wisp_url: ''
 		);
 		checkVmController($response->getStatus() === 200, 'valid update did not return 200');
 		checkVmController($config->values['vm_enabled'] === '0', 'false was filtered out');
+		checkVmController($config->values['vm_cpu_count'] === '2', 'CPU count was filtered out');
 		checkVmController($config->values['vm_idle_minutes'] === '0', 'zero was filtered out');
 		checkVmController(array_key_exists('vm_wisp_url', $config->values), 'empty WISP URL was filtered out');
-		checkVmController(count($config->operations) === 4, 'unexpected write count');
+		checkVmController(count($config->operations) === 5, 'unexpected write count');
 	});
 
 	runVmControllerTest('invalid VM scalars and arrays become HTTP 400 without writes', static function (): void {
 		foreach ([
 			['vm_enabled', 'false'],
 			['vm_memory_mib', []],
+			['vm_cpu_count', 3],
 			['vm_idle_minutes', '0'],
 			['vm_network', 'ON'],
 		] as [$key, $value]) {

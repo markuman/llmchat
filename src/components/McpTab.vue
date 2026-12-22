@@ -128,7 +128,7 @@
 			</NcCheckboxRadioSwitch>
 
 			<p class="form__hint">
-				{{ t('llmchat', 'Tool arguments are sent to this server through your Nextcloud, and its answers go to the model. Every call asks for your approval first, whatever the profile says.') }}
+				{{ t('llmchat', 'Tool arguments are sent to this server through your Nextcloud, and its answers go to the model. Calls follow the tool approval setting of the profile.') }}
 			</p>
 
 			<div class="form__actions">

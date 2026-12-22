@@ -45,13 +45,18 @@ test('corrupt values normalize safely and invalid network never stays open', () 
 	const settings = normalizeSettings({
 		vm_enabled: '1',
 		vm_memory_mib: '2048',
+		vm_cpu_count: 3,
 		vm_idle_minutes: -1,
 		vm_network: 'wisp',
 		vm_wisp_url: 'https://not-wss.invalid',
 	})
 	assert.equal(settings.vm_enabled, false)
 	assert.equal(settings.vm_memory_mib, 512)
+	assert.equal(settings.vm_cpu_count, 1)
 	assert.equal(settings.vm_idle_minutes, 10)
+	assert.equal(normalizeSettings({ vm_memory_mib: 4096, vm_cpu_count: 2 }).vm_memory_mib, 4096)
+	assert.equal(normalizeSettings({ vm_memory_mib: 4096, vm_cpu_count: 2 }).vm_cpu_count, 2)
+	assert.equal(normalizeSettings({ vm_memory_mib: 256 }).vm_memory_mib, 512)
 	assert.equal(settings.vm_network, 'off')
 })
 

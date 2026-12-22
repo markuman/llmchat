@@ -81,6 +81,26 @@ function manifest(template = new Uint8Array([1, 2, 3])) {
 	}
 }
 
+function compatibleManifest() {
+	const value = manifest()
+	value.initialR4 = false
+	value.migration = 'compatible'
+	value.migrationPolicy = {
+		type: 'compatible-image-update',
+		previousDiskformat: 'r4',
+		newDiskformat: 'r4',
+		previousKwDistro: 'alpine',
+		newKwDistro: 'alpine',
+		previousKwImage: 'alpine-old-image',
+		newKwImage: 'alpine-test-image',
+		previousKernelSha256: '0'.repeat(64),
+		newKernelSha256: 'a'.repeat(64),
+		kernelChanged: true,
+		invalidateSnapshots: true,
+	}
+	return value
+}
+
 function ownerPayload(owner) {
 	return {
 		diskName: owner.diskName,
@@ -245,7 +265,7 @@ function statPayload(overrides = {}) {
 async function workerHarness(options = {}) {
 	const owner = await createOwnerContext('https://cloud.example', 'alice', { subtle: webcrypto.subtle })
 	const template = new Uint8Array([1, 2, 3])
-	const image = manifest(template)
+	const image = options.manifest ?? manifest(template)
 	const messages = []
 	const transfers = []
 	const calls = {
@@ -302,7 +322,7 @@ async function workerHarness(options = {}) {
 					sha256: image.image.sha256,
 				},
 				exited: options.kernelExited ?? new Promise(() => {}),
-				stats: () => ({ cpus: 1 }),
+				stats: () => ({ cpus: kernelOptions.cpus }),
 				async sync() { calls.sync++; return options.syncResult ?? true },
 				async stop() {
 					calls.stop++
@@ -314,8 +334,12 @@ async function workerHarness(options = {}) {
 					calls.exec.push({ file, args, options: execOptions })
 					if (options.execHook) { return options.execHook(file, args, execOptions) }
 					let stdout = ''
+					if (file === 'nproc') { stdout = `${kernelOptions.cpus}\n` }
 					if (file === 'cat' && args[0] === '/usr/lib/kw-distro') { stdout = `${image.image.kwDistro}\n` }
 					if (file === 'cat' && args[0] === '/usr/lib/kw-image') { stdout = `${image.image.kwImage}\n` }
+					if (file === 'cat' && args[0] === '/run/kw-base') { stdout = options.overlay ?? 'upper=data\n' }
+					if (file === 'cat' && args[0] === '/data/distros/kwroot/lower') { stdout = `${image.image.kwImage}\n` }
+					if (file === 'sh' && args[1]?.includes('/data/distros/kwroot/upper/etc/apk')) { stdout = options.apkDatabase ?? 'absent\n' }
 					return { exitCode: 0, stdout, stderr: '', signal: null }
 				},
 				async spawn(file, args, spawnOptions) {
@@ -411,6 +435,7 @@ async function workerHarness(options = {}) {
 			owner: ownerPayload(owner),
 			settings: {
 				memoryMiB: 512,
+				cpuCount: 1,
 				network: 'off',
 				wispUrl: '',
 				...settings,
@@ -616,7 +641,11 @@ test('settings and exec normalization are strict and drop free env', () => {
 		vm_network_allowlist: 'ignored.example:443',
 	})
 	assert.equal(settings.network, 'wisp')
+	assert.equal(settings.memoryMiB, 512)
+	assert.equal(settings.cpuCount, 1)
 	assert.equal(settings.wispUrl, 'wss://wisp.example/socket')
+	assert.equal(normalizeVmSettings({ vm_memory_mib: 4096, vm_cpu_count: 2 }).memoryMiB, 4096)
+	assert.equal(normalizeVmSettings({ vm_memory_mib: 4096, vm_cpu_count: 2 }).cpuCount, 2)
 	assert.equal(Object.hasOwn(settings, 'allowlist'), false)
 	assert.equal(Object.hasOwn(settings, 'allowlistText'), false)
 	const legacy = normalizeVmSettings({
@@ -631,6 +660,8 @@ test('settings and exec normalization are strict and drop free env', () => {
 		{ vm_network: 'wisp', vm_wisp_url: 'https://wisp.example' },
 		{ vm_network: 'open', vm_wisp_url: 'wss://wisp.example' },
 		{ vm_memory_mib: 300 },
+		{ vm_memory_mib: 256 },
+		{ vm_cpu_count: 3 },
 	]) { assert.throws(() => normalizeVmSettings(invalid)) }
 	const normalized = normalizeExecRequest('vm_exec', {
 		command: 'python3',
@@ -1573,20 +1604,41 @@ test('sdk loading stays lazy on hello and manifest.sdk remains mandatory', async
 	assert.equal(missing.calls.open.length, 0)
 })
 
-test('worker capability and unimplemented migrations fail closed', async () => {
+test('worker capability and unsupported migrations fail closed', async () => {
 	const harness = await workerHarness()
 	await harness.call('hello', ownerPayload(harness.owner), { generation: 0 })
 	await assert.rejects(harness.call('diskInfo', {}, { generation: 0, capability: 'wrong-capability' }), /capability/)
-	const migration = await workerHarness()
-	migration.image.migration = 'compatible'
-	await assert.rejects(migration.start(), /migration/)
-	assert.equal(migration.calls.create.length, 0)
+	const invalid = await workerHarness()
+	invalid.image.migration = 'compatible'
+	await assert.rejects(invalid.start(), /migration/)
+	assert.equal(invalid.calls.create.length, 0)
 	const image = manifest()
 	image.initialR4 = false
 	image.migration = 'new-root-overlay'
 	const { service, workers } = await serviceHarness({ manifest: image })
 	await assert.rejects(service.ensureBooted(), /migration/)
 	assert.equal(workers.length, 0)
+})
+
+test('compatible image updates boot inline with the requested CPUs and a persistent overlay', async () => {
+	const harness = await workerHarness({ manifest: compatibleManifest() })
+	const result = await harness.start({ cpuCount: 2 })
+	assert.equal(result.actualCpuCount, 2)
+	const options = harness.calls.create[0]
+	assert.equal(options.worker, false)
+	assert.equal(options.cpus, 2)
+	assert.equal(options.disks.length, 1)
+	assert.strictEqual(options.disks[0], harness.runtime.disk)
+	assert.ok(harness.calls.exec.some((call) => call.file === 'cat' && call.args[0] === '/run/kw-base'))
+	assert.ok(harness.calls.exec.some((call) => call.file === 'nproc'))
+
+	const safeMode = await workerHarness({ manifest: compatibleManifest(), overlay: 'upper=tmpfs\n' })
+	await assert.rejects(safeMode.start(), /safe mode/)
+	assert.equal(safeMode.runtime.kernel, null)
+
+	const unreconciled = await workerHarness({ manifest: compatibleManifest(), apkDatabase: 'present\n' })
+	await assert.rejects(unreconciled.start(), /apk database reconciliation/)
+	assert.equal(unreconciled.runtime.kernel, null)
 })
 
 test('snapshot commit failure leaves the running kernel and does not claim a saved snapshot', async () => {
@@ -1774,21 +1826,23 @@ test('idle snapshot is armed after boot and keeps tab ownership', async () => {
 	assert.equal(locks.calls.length, 1)
 })
 
-test('2048 mib refuses ram snapshot before boot and idle only stops after sync', async () => {
-	const timers = manualTimers()
-	const { service, workers } = await serviceHarness({
-		settings: { vm_memory_mib: 2048, vm_idle_minutes: 1 },
-		setTimeout: timers.setTimeout,
-		clearTimeout: timers.clearTimeout,
-	})
-	await assert.rejects(service.suspend(), /2048/)
-	assert.equal(workers.length, 0)
-	await service.ensureBooted()
-	timers.run(60_000)
-	await waitFor(() => service.getState().status === 'stopped')
-	assert.equal(workers[0].sent.filter((message) => message.type === 'snapshot').length, 0)
-	assert.equal(workers[0].sent.filter((message) => message.type === 'stop').length, 1)
-	assert.equal(service.getState().ownership, 'owner')
+test('2048 and 4096 mib refuse ram snapshots and idle only stops after sync', async () => {
+	for (const memory of [2048, 4096]) {
+		const timers = manualTimers()
+		const { service, workers } = await serviceHarness({
+			settings: { vm_memory_mib: memory, vm_idle_minutes: 1 },
+			setTimeout: timers.setTimeout,
+			clearTimeout: timers.clearTimeout,
+		})
+		await assert.rejects(service.suspend(), /1024/)
+		assert.equal(workers.length, 0)
+		await service.ensureBooted()
+		timers.run(60_000)
+		await waitFor(() => service.getState().status === 'stopped')
+		assert.equal(workers[0].sent.filter((message) => message.type === 'snapshot').length, 0)
+		assert.equal(workers[0].sent.filter((message) => message.type === 'stop').length, 1)
+		assert.equal(service.getState().ownership, 'owner')
+	}
 })
 
 test('reset deletes vm data without an automatic reboot', async () => {

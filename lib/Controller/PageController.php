@@ -123,6 +123,10 @@ class PageController extends Controller {
 		}
 
 		$response = new TemplateResponse(Application::APP_ID, 'main');
+		// Optional SMP workers need shared WebAssembly memory. Credentialless
+		// isolation keeps cross-origin images usable without sending their credentials.
+		$response->addHeader('Cross-Origin-Opener-Policy', 'same-origin');
+		$response->addHeader('Cross-Origin-Embedder-Policy', 'credentialless');
 		$response->setContentSecurityPolicy(
 			$this->buildCsp(
 				$connections,
@@ -174,6 +178,8 @@ class PageController extends Controller {
 		$csp = new ContentSecurityPolicy();
 		$csp->allowEvalWasm();
 		$csp->addAllowedWorkerSrcDomain("'self'");
+		// unkernel starts secondary SMP CPUs from inline blob workers.
+		$csp->addAllowedWorkerSrcDomain('blob:');
 
 		$urls = array_map(static fn ($c) => $c->getBaseUrl(), $connections);
 		if ($searxngUrl !== '') {
