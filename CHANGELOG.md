@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+## 4.2.1 – 2026-12-22
+
+### Fixed
+- **The VM worker failed to start** ("vm worker failed") on the cross-origin isolated page that
+  4.2.0 introduced for two CPUs: a worker loaded from a URL needs its own COEP/CORP headers, which
+  the web server does not send for static app files. The worker now starts from a blob URL and
+  inherits the page's policy. The VM assets are unchanged from 4.2.0.
+
 ## 4.2.0 – 2026-12-22
 
 ### Added

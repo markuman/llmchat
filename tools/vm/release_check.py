@@ -216,8 +216,14 @@ def check_compatible_migration(manifest):
 def check_frontend(tar, members, prefix, app_id):
     main_name = f"js/{app_id}-main.mjs"
     css_name = f"css/{app_id}-style.css"
-    main = read_member(tar, members, prefix + main_name).read().decode("utf-8")
+    read_member(tar, members, prefix + main_name).close()
     read_member(tar, members, prefix + css_name).close()
+    # The worker URL may live in a lazily loaded chunk of the main bundle.
+    main = "\n".join(
+        read_member(tar, members, name).read().decode("utf-8")
+        for name in sorted(members)
+        if name.startswith(prefix + "js/") and name.endswith(".mjs") and members[name].isfile()
+    )
 
     referenced_names = set(re.findall(r"(?<![A-Za-z0-9_-])vmWorker-[A-Za-z0-9_-]+\.js", main))
     referenced_paths = set(re.findall(r"(?<![A-Za-z0-9_.-])((?:js|assets)/vmWorker-[A-Za-z0-9_-]+\.js)", main))

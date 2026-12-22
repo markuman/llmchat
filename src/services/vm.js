@@ -451,6 +451,29 @@ function copyProfile(profile) {
 	}
 }
 
+let workerBlobUrl = null
+
+/**
+ * The page is cross-origin isolated (COEP) for SMP. A worker script fetched
+ * from a URL then needs COEP/CORP headers of its own, which the web server
+ * does not send for static app files: the worker dies with an empty error.
+ * Blob workers inherit the page's policy, so the bundle is fetched once and
+ * started from a blob URL. The SDK does the same for its CPU workers.
+ */
+async function createBlobWorker() {
+	if (!workerBlobUrl) {
+		workerBlobUrl = (async () => {
+			const { default: url } = await import('./vmWorker.js?worker&url')
+			const response = await fetch(url, { credentials: 'same-origin' })
+			if (!response.ok) { throw new Error(`vm worker http ${response.status}`) }
+			const blob = new Blob([await response.text()], { type: 'text/javascript' })
+			return URL.createObjectURL(blob)
+		})()
+		workerBlobUrl.catch(() => { workerBlobUrl = null })
+	}
+	return new Worker(await workerBlobUrl, { type: 'module', name: 'llmchat-vm' })
+}
+
 /**
  * Create an isolated service. All browser/SDK edges are injectable for node.
  * The default export below is inert until configure()/an allowed operation.
@@ -465,10 +488,7 @@ export function createVmService(options = {}) {
 	const clearTimer = options.clearTimeout ?? globalThis.clearTimeout
 	const now = options.now ?? Date.now
 	const supportCheck = options.supportCheck ?? checkBrowserSupport
-	const workerFactory = options.workerFactory ?? (() => new Worker(new URL('./vmWorker.js', import.meta.url), {
-		type: 'module',
-		name: 'llmchat-vm',
-	}))
+	const workerFactory = options.workerFactory ?? createBlobWorker
 
 	let settings = normalizeVmSettings(options.settings)
 	let manifest = options.manifest ? copyManifest(options.manifest) : null
@@ -885,7 +905,7 @@ export function createVmService(options = {}) {
 		if (workerPromise) { return workerPromise }
 		assertConfiguration()
 		workerPromise = (async () => {
-			const source = workerFactory()
+			const source = await workerFactory()
 			const expectedOwner = owner
 			worker = source
 			capability = randomUUID()
