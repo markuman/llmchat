@@ -66,11 +66,53 @@
 					:accept="fileAccept"
 					@change="onFileInput">
 
+				<!-- stands in for the status bar and the closed dock, which small screens do not show -->
+				<NcButton
+					v-if="isMobile && config.settings.vm_enabled"
+					class="composer__tool"
+					:class="{ 'composer__tool--error': vmFailed }"
+					variant="tertiary"
+					:aria-label="t('llmchat', 'Linux VM: {status}', { status: vm.status })"
+					:title="t('llmchat', 'Linux VM: {status}', { status: vm.status })"
+					@click="vm.toggleDock(chat.activeProfile)">
+					<template #icon>
+						<Console :size="20" />
+					</template>
+				</NcButton>
+
+				<!--
+					A menu instead of NcSelect on small screens: the select is a
+					search field, so tapping it opens the keyboard, and its minimum
+					width pushes the send button out of the box.
+				-->
+				<NcActions
+					v-if="isMobile"
+					class="composer__profile-menu"
+					:aria-label="t('llmchat', 'Profile')"
+					:menuName="selectedProfile?.label ?? t('llmchat', 'Profile')"
+					:disabled="chat.generating || sending"
+					variant="tertiary"
+					forceMenu>
+					<template #icon>
+						<ChevronDown :size="20" />
+					</template>
+					<NcActionButton
+						v-for="option in profileOptions"
+						:key="option.id"
+						:closeAfterClick="true"
+						:modelValue="option.id === selectedProfile?.id"
+						type="radio"
+						@click="selectedProfile = option">
+						{{ option.label }}
+					</NcActionButton>
+				</NcActions>
+
 				<!--
 					No visible label on purpose: the selected profile name is its
 					own label. `ariaLabelCombobox` keeps it announced.
 				-->
 				<NcSelect
+					v-else
 					v-model="selectedProfile"
 					class="composer__profile"
 					:options="profileOptions"
@@ -107,8 +149,11 @@
 			</div>
 		</div>
 
-		<!-- status bar (spec §5): metadata only, the controls live in the box -->
-		<div class="composer__status">
+		<!--
+			Status bar (spec §5): metadata only, the controls live in the box.
+			Small screens have it in the chat menu, see ChatHeader.
+		-->
+		<div v-if="!isMobile" class="composer__status">
 			<NcButton
 				v-if="config.settings.vm_enabled"
 				class="composer__vm"
@@ -128,10 +173,13 @@
 
 <script>
 import { FilePickerClosed, getFilePickerBuilder, showError } from '@nextcloud/dialogs'
+import { useIsMobile } from '@nextcloud/vue/composables/useIsMobile'
 import NcActionButton from '@nextcloud/vue/components/NcActionButton'
 import NcActions from '@nextcloud/vue/components/NcActions'
 import NcButton from '@nextcloud/vue/components/NcButton'
 import NcSelect from '@nextcloud/vue/components/NcSelect'
+import ChevronDown from 'vue-material-design-icons/ChevronDown.vue'
+import Console from 'vue-material-design-icons/Console.vue'
 import Paperclip from 'vue-material-design-icons/Paperclip.vue'
 import Plus from 'vue-material-design-icons/Plus.vue'
 import Send from 'vue-material-design-icons/Send.vue'
@@ -177,6 +225,8 @@ export default {
 
 	components: {
 		AttachmentChips,
+		ChevronDown,
+		Console,
 		NcActionButton,
 		NcActions,
 		NcButton,
@@ -194,6 +244,7 @@ export default {
 		return {
 			chat: useChatStore(),
 			config: useConfigStore(),
+			isMobile: useIsMobile(),
 			vm: useVmStore(),
 		}
 	},
@@ -222,6 +273,10 @@ export default {
 		filesBlockedByVision() {
 			return this.chat.activeProfile?.vision !== true && this.files.some((file) => file.status === 'ready'
 				&& (file.kind === 'image' || file.scans?.length > 0))
+		},
+
+		vmFailed() {
+			return ['error', 'blocked', 'unsupported'].includes(this.vm.status)
 		},
 
 		profileOptions() {
@@ -507,7 +562,10 @@ export default {
 			}
 
 			el.style.height = 'auto'
-			el.style.height = `${Math.min(el.scrollHeight, 320)}px`
+			// innerHeight shrinks with the keyboard: a long draft must not
+			// push the conversation off a small screen
+			const max = this.isMobile ? Math.max(88, Math.round(window.innerHeight * 0.3)) : 320
+			el.style.height = `${Math.min(el.scrollHeight, max)}px`
 		},
 
 		/** Resizes and puts the caret after the text, ready to type. */
@@ -761,19 +819,25 @@ export default {
 	margin-inline-start: auto;
 }
 
-@media (max-width: 700px) {
+@media (width < 1024px) {
 	.composer {
 		padding: 6px 8px 8px;
 	}
 
 	.composer__textarea {
 		padding: 10px 12px 2px;
+		/* below 16px iOS zooms into the page on focus */
+		font-size: 16px;
 	}
 
-	/* the chip takes what is left between the icon buttons */
-	.composer__profile {
-		flex: 1 1 auto;
-		max-width: none;
+	/* the menu takes what is left between the icon buttons */
+	.composer__profile-menu {
+		flex: 0 1 auto;
+		min-width: 0;
+	}
+
+	.composer__profile-menu :deep(button) {
+		max-width: 100%;
 	}
 
 	/* bigger touch targets */
@@ -785,9 +849,8 @@ export default {
 		min-height: 40px;
 	}
 
-	/* the keyboard hint is the first thing worth dropping on narrow screens */
-	.composer__hint {
-		display: none;
+	.composer__box .composer__tool--error {
+		color: var(--color-element-error);
 	}
 }
 </style>

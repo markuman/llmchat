@@ -52,3 +52,36 @@ test('focus mode can be switched off and has a way back to nextcloud', () => {
 	assert.match(navigation, /v-if="isMobile && config\.settings\.mobile_focus"/)
 	assert.match(navigation, /generateUrl\('\/apps\/files\/'\)/)
 })
+
+test('small screens replace status bar, closed dock and profile select', () => {
+	const composer = read('components/ChatComposer.vue')
+	assert.match(composer, /<div v-if="!isMobile" class="composer__status">/)
+	assert.match(composer, /v-if="isMobile && config\.settings\.vm_enabled"/)
+	assert.match(composer, /<NcActions\s+v-if="isMobile"\s+class="composer__profile-menu"/)
+	assert.match(composer, /<NcSelect\s+v-else/)
+	assert.match(mobileBlock(composer), /\.composer__textarea\s*\{[^}]*font-size:\s*16px;/)
+	assert.match(read('components/ChatHeader.vue'), /<NcActionText v-if="isMobile[^>]*activeProfile\.model/)
+})
+
+test('open terminal is not squeezed into a bottom sheet on small screens', () => {
+	const css = mobileBlock(read('components/VmDock.vue'))
+	assert.doesNotMatch(css, /position:\s*fixed/)
+	assert.doesNotMatch(css, /\.vm-dock__panel/)
+	const hidden = css.match(/\{\s*([^{}]*)\{\s*display:\s*none;/)?.[1] ?? ''
+	for (const selector of ['.vm-dock:not(.vm-dock--open)', '.vm-dock__context', '.vm-dock__meta', '.vm-dock__bar-toggle', '.vm-dock__prompt']) {
+		assert.ok(hidden.includes(selector), `${selector} is hidden`)
+	}
+	assert.match(css, /\.vm-dock__bar\s*\{[^}]*padding-inline-start:/)
+})
+
+test('settings tabs scroll instead of shrinking', () => {
+	const modal = read('components/ManagerModal.vue')
+	assert.match(modal, /\.manager__tabs\s*\{[^}]*flex:\s*0 0 auto;[^}]*overflow-x:\s*auto;/)
+	assert.match(modal, /\.manager__tabs > \*\s*\{\s*flex:\s*0 0 auto;/)
+})
+
+test('one breakpoint for css and useIsMobile', () => {
+	for (const name of readdirSync(new URL('../../src/components/', import.meta.url))) {
+		assert.doesNotMatch(read(`components/${name}`), /@media \(max-width:\s*700px\)/, name)
+	}
+})

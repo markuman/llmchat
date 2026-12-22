@@ -18,7 +18,10 @@
 			<NcButton v-if="vm.terminal_open" @click="closeDock">
 				{{ t('llmchat', 'chat') }}
 			</NcButton>
-			<NcButton :variant="vm.terminal_open ? 'primary' : 'tertiary'" @click="toggleDock">
+			<NcButton
+				class="vm-dock__bar-toggle"
+				:variant="vm.terminal_open ? 'primary' : 'tertiary'"
+				@click="toggleDock">
 				{{ t('llmchat', 'linux-terminal') }}
 			</NcButton>
 		</div>
@@ -649,20 +652,40 @@ export default {
 	outline-offset: 2px;
 }
 
-@media (max-width: 700px) {
-	.vm-dock__context {
+/* Closed, the dock is a button in the composer. Open, the terminal gets the room. */
+@media (width < 1024px) {
+	.vm-dock:not(.vm-dock--open),
+	.vm-dock__context,
+	.vm-dock__meta,
+	.vm-dock__bar-toggle,
+	.vm-dock__prompt {
 		display: none;
 	}
 
-	.vm-dock.vm-dock--open .vm-dock__panel {
-		position: fixed;
-		inset: auto 0 0;
-		z-index: 10000;
-		width: 100%;
-		height: min(70vh, 480px);
-		max-height: none;
-		background: var(--color-main-background);
-		box-shadow: 0 -4px 18px var(--color-box-shadow);
+	/* the navigation toggle sits on top of the start of this bar */
+	.vm-dock__bar {
+		flex-wrap: nowrap;
+		padding-inline-start: calc(16px + var(--default-clickable-area, 44px));
+	}
+
+	.vm-dock__status {
+		flex: 1 1 auto;
+		min-width: 0;
+		overflow: hidden;
+		text-align: start;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.vm-dock__header,
+	.vm-dock__controls {
+		flex-wrap: nowrap;
+		overflow-x: auto;
+	}
+
+	.vm-dock__header > *,
+	.vm-dock__controls > * {
+		flex: 0 0 auto;
 	}
 }
 </style>

@@ -48,6 +48,13 @@
 		</NcButton>
 
 		<NcActions :aria-label="t('llmchat', 'Chat actions')">
+			<!-- what the composer's status bar shows on larger screens -->
+			<NcActionText v-if="isMobile && chat.activeProfile" :name="chat.activeProfile.model">
+				<template #icon>
+					<Robot :size="20" />
+				</template>
+				{{ n('llmchat', '~%n token in context', '~%n tokens in context', chat.contextTokens) }}
+			</NcActionText>
 			<NcActionButton @click="exportMarkdown">
 				<template #icon>
 					<Download :size="20" />
@@ -66,14 +73,17 @@
 
 <script>
 import { generateUrl } from '@nextcloud/router'
+import { useIsMobile } from '@nextcloud/vue/composables/useIsMobile'
 import NcActionButton from '@nextcloud/vue/components/NcActionButton'
 import NcActions from '@nextcloud/vue/components/NcActions'
+import NcActionText from '@nextcloud/vue/components/NcActionText'
 import NcButton from '@nextcloud/vue/components/NcButton'
 import Archive from 'vue-material-design-icons/Archive.vue'
 import Brain from 'vue-material-design-icons/Brain.vue'
 import Delete from 'vue-material-design-icons/Delete.vue'
 import Download from 'vue-material-design-icons/Download.vue'
 import Incognito from 'vue-material-design-icons/Incognito.vue'
+import Robot from 'vue-material-design-icons/Robot.vue'
 import { useChatStore } from '../store/chat.js'
 import { useConfigStore } from '../store/config.js'
 import { kilo, useMemoryStore } from '../store/memory.js'
@@ -89,13 +99,16 @@ export default {
 		Incognito,
 		NcActionButton,
 		NcActions,
+		NcActionText,
 		NcButton,
+		Robot,
 	},
 
 	setup() {
 		return {
 			chat: useChatStore(),
 			config: useConfigStore(),
+			isMobile: useIsMobile(),
 			memory: useMemoryStore(),
 		}
 	},

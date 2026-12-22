@@ -158,9 +158,16 @@ export default {
 
 .manager__tabs {
 	display: flex;
+	/* without this the row collapses: it scrolls, so its minimum height is 0 */
+	flex: 0 0 auto;
 	gap: 6px;
 	border-bottom: 1px solid var(--color-border);
 	padding-bottom: 8px;
+	overflow-x: auto;
+}
+
+.manager__tabs > * {
+	flex: 0 0 auto;
 }
 
 .manager__footer {
