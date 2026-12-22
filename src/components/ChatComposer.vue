@@ -524,6 +524,13 @@ export default {
 				return
 			}
 
+			// An on-screen keyboard has no Shift+Enter, and automatic capitals
+			// can report Shift without anybody pressing it. There Enter is
+			// always a line break and the button sends.
+			if (window.matchMedia('(hover: none) and (pointer: coarse)').matches) {
+				return
+			}
+
 			// enter_sends on: Enter submits, Shift+Enter adds a line break.
 			// Off (default): Enter adds a line break, Shift+Enter submits.
 			const sends = this.config.settings.enter_sends ? !event.shiftKey : event.shiftKey

@@ -34,6 +34,7 @@ import ToolApproval from './components/ToolApproval.vue'
 import ToolQuestions from './components/ToolQuestions.vue'
 import VmDock from './components/VmDock.vue'
 import { quotePath, relativeToHome } from './services/paths.js'
+import { createWakeLock } from './services/wakeLock.js'
 import { useChatStore } from './store/chat.js'
 import { useConfigStore } from './store/config.js'
 import { useVmStore } from './store/vm.js'
@@ -122,6 +123,16 @@ export default {
 	},
 
 	watch: {
+		// phones and tablets only: a desktop may lock its screen as it likes,
+		// that does not suspend the page
+		'chat.generating': function(generating) {
+			if (generating && window.matchMedia('(pointer: coarse)').matches) {
+				this.wakeLock.acquire()
+			} else {
+				this.wakeLock.release()
+			}
+		},
+
 		// Hidden is the CSS default, so the header does not flash while the
 		// app loads. Only opting out needs a class.
 		'config.settings.mobile_focus': {
@@ -130,6 +141,11 @@ export default {
 				document.body.classList.toggle('llmchat-show-header', enabled === false)
 			},
 		},
+	},
+
+	created() {
+		// not in data(): there is nothing to react to
+		this.wakeLock = createWakeLock()
 	},
 
 	mounted() {

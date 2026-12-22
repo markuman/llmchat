@@ -63,7 +63,7 @@
 				{{ t('llmchat', 'Send with Enter') }}
 			</NcCheckboxRadioSwitch>
 			<p class="tab__hint">
-				{{ t('llmchat', 'When off, Enter adds a line break and Shift+Enter sends the message.') }}
+				{{ t('llmchat', 'When off, Enter adds a line break and Shift+Enter sends the message. On touch screens Enter always adds a line break.') }}
 			</p>
 		</section>
 
