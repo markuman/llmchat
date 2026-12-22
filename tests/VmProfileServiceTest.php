@@ -35,7 +35,7 @@ namespace {
 	}
 
 	runVmProfileTest('both VM tool ids are accepted without changing legacy ids', static function (): void {
-		$expected = ['datetime', 'ask_user', 'web_search', 'web_fetch', 'nc_read', 'skills', 'mcp', 'linux_vm', 'nc_vm_bridge'];
+		$expected = ['datetime', 'location', 'ask_user', 'web_search', 'web_fetch', 'nc_read', 'skills', 'mcp', 'linux_vm', 'nc_vm_bridge'];
 		checkVmProfile($expected === ProfileService::TOOL_IDS, 'tool id list mismatch');
 	});
 
@@ -45,6 +45,9 @@ namespace {
 
 		$existing = $normalize->invoke($service, 'datetime,nc_read');
 		checkVmProfile($existing === 'datetime,nc_read', 'existing profile gained a VM right');
+
+		$location = $normalize->invoke($service, ['datetime', 'location']);
+		checkVmProfile($location === 'datetime,location', 'location was not accepted');
 
 		$new = $normalize->invoke($service, ['linux_vm', 'nc_vm_bridge', 'linux_vm', 'unknown']);
 		checkVmProfile($new === 'linux_vm,nc_vm_bridge', 'new ids were not normalized correctly');

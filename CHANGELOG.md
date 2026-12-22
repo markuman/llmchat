@@ -13,6 +13,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
   default, *Settings → General* switches it off.
 - **Continue.** An answer that was cut off, by a lost connection or by the stop button, can be
   continued. The new text is appended to the same message. This runs without tools.
+- **Current position as a tool.** Off by default, per profile. The browser asks for its own
+  permission on top, and the call follows **Ask before each tool call**. The model gets
+  coordinates and accuracy, no address.
 - Phones and tablets keep the screen on while an answer is running, where the browser allows it.
 
 - **Chat and terminal together.** The Linux VM has three views: chat only, both, terminal

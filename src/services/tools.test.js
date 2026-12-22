@@ -83,6 +83,7 @@ const {
 	alwaysNeedsApproval,
 	confirmToolCall,
 	executeTool,
+	needsApproval,
 	prepareToolCall,
 	toolDefinitionsFor,
 } = await import('./tools.js')
@@ -507,4 +508,30 @@ test('manual transfers use the current profile and invalidate preparation after 
 	vmHarness.chatStore.activeProfile = vmProfile('profile-a')
 	await assert.rejects(adapter.execute('vm_import_file', prepared.request), /not prepared/)
 	assert.equal(vmHarness.calls.fileExecute.length, 0)
+})
+
+test('location tool returns coordinates, asks first and reports a refusal to the model', async (t) => {
+	const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+	t.after(() => Object.defineProperty(globalThis, 'navigator', original))
+	const setGeolocation = (getCurrentPosition) => Object.defineProperty(globalThis, 'navigator', {
+		configurable: true,
+		value: { geolocation: { getCurrentPosition } },
+	})
+
+	assert.equal(needsApproval('get_current_location'), true)
+	assert.equal(alwaysNeedsApproval('get_current_location'), false)
+	assert.deepEqual(toolDefinitionsFor(['location']).map((entry) => entry.function.name), ['get_current_location'])
+
+	setGeolocation((success) => success({ coords: { latitude: 52.52, longitude: 13.405, accuracy: 30 }, timestamp: 0 }))
+	const found = await executeTool(call('get_current_location', {}), ['location'], {})
+	assert.equal(JSON.parse(found.content).latitude, 52.52)
+	assert.equal(found.summary, '52.52, 13.405 (±30 m)')
+
+	setGeolocation((success, error) => error({ code: 1 }))
+	const denied = await executeTool(call('get_current_location', {}), ['location'], {})
+	assert.match(JSON.parse(denied.content).error, /does not allow/)
+
+	setGeolocation(() => assert.fail('position read without the tool'))
+	const disabled = await executeTool(call('get_current_location', {}), ['datetime'], {})
+	assert.match(disabled.content, /not available/)
 })

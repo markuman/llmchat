@@ -89,6 +89,7 @@ import NcDialog from '@nextcloud/vue/components/NcDialog'
 import { useChatStore } from '../store/chat.js'
 
 const DESCRIPTIONS = {
+	get_current_location: 'The model wants to know where you are. The coordinates of this device will be sent to the model.',
 	web_fetch: 'The model wants to fetch a web page. Its content will be sent to the model.',
 	nc_search: 'The model wants to search your Nextcloud. Matching titles will be sent to the model.',
 	nc_list_collectives: 'The model wants to list your collectives.',

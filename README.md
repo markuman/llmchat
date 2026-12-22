@@ -290,6 +290,7 @@ Off by default. Enabled per profile, individually — because they cost you very
 | Tool | Runs where | Server sees | Asks first |
 |---|---|---|---|
 | 🕐 `get_current_datetime` | your browser | nothing | no |
+| 📍 `get_current_location` | your browser, once you allow it there | nothing | **yes** |
 | 🙋 `ask_user` | your browser | nothing | it *is* the question |
 | 🔍 `web_search` | browser → your SearXNG | nothing | no |
 | 🌐 `web_fetch` | Nextcloud server | the URL | **yes** |
@@ -373,6 +374,14 @@ provider reads past the first frame, so the rest is bytes you pay for twice and 
 Turn it on for GPT-4o, Claude, Gemini, LLaVA, Qwen-VL and the like. Leave it off for everything
 else; text files and PDF text extraction work regardless — and a scan without a text layer will
 say so, and say what to switch on.
+
+### 📍 Where you are
+
+**Current position** in a profile lets the model ask for the coordinates of your device. Two switches
+have to agree: the one in the profile, and your browser's own permission, which it asks for when you
+turn the tool on. The coordinates go to the model provider like everything else in the chat, and
+show up in the tool log of the answer. If the browser refuses without asking, look for a
+`Permissions-Policy` header in your web server that switches `geolocation` off.
 
 ### 🙋 Letting the model ask
 
@@ -504,7 +513,7 @@ A tool that silently fails at its actual job is worse than one that isn't there.
 
 ### 🛡️ Approval mode
 
-Before `web_fetch` or `nc_read` runs, you see the tool and its arguments. Declining hands the
+Before `web_fetch`, `nc_read` or `get_current_location` runs, you see the tool and its arguments. Declining hands the
 model an error; it carries on without them. MCP tools always ask, even with approval switched off
 in the profile.
 

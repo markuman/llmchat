@@ -202,6 +202,15 @@
 				{{ t('llmchat', 'Date & time — answered locally by your browser') }}
 			</NcCheckboxRadioSwitch>
 
+			<NcCheckboxRadioSwitch
+				:modelValue="form.enabled_tools.includes('location')"
+				@update:modelValue="toggleLocation">
+				{{ t('llmchat', 'Current position — your browser asks for permission, the coordinates go to the model') }}
+			</NcCheckboxRadioSwitch>
+			<p v-if="locationProblem" class="form__hint">
+				{{ locationProblem }}
+			</p>
+
 			<!-- issue #15: the only tool whose answer comes from the user -->
 			<NcCheckboxRadioSwitch
 				:modelValue="form.enabled_tools.includes('ask_user')"
@@ -347,6 +356,7 @@ import Star from 'vue-material-design-icons/Star.vue'
 import Upload from 'vue-material-design-icons/Upload.vue'
 import { cacheModels, getCachedModels } from '../services/db.js'
 import { fetchModels } from '../services/llm.js'
+import { getPosition } from '../services/location.js'
 import { MAX_TOOL_ROUNDS, MIN_TOOL_ROUNDS, useConfigStore } from '../store/config.js'
 
 /**
@@ -406,6 +416,7 @@ export default {
 			models: [],
 			loadingModels: false,
 			modelError: null,
+			locationProblem: '',
 			dragIndex: null,
 			minToolRounds: MIN_TOOL_ROUNDS,
 			maxToolRounds: MAX_TOOL_ROUNDS,
@@ -615,6 +626,7 @@ export default {
 		},
 
 		edit(profile) {
+			this.locationProblem = ''
 			this.form = {
 				...profile,
 				system_prompt: profile.system_prompt ?? '',
@@ -644,7 +656,33 @@ export default {
 			this.form.enabled_tools = [...current]
 		},
 
+		/**
+		 * Switching it on asks the browser right away. Its dialog makes sense
+		 * here, next to the switch, and not in the middle of an answer. A
+		 * refusal does not switch it off again: the profile applies to every
+		 * device, the permission to this browser.
+		 *
+		 * @param {boolean} enabled new switch state
+		 */
+		async toggleLocation(enabled) {
+			this.toggleTool('location', enabled)
+			this.locationProblem = ''
+			if (!enabled) {
+				return
+			}
+
+			try {
+				await getPosition()
+			} catch (error) {
+				this.locationProblem = {
+					denied: this.t('llmchat', 'This browser blocks the position. Allow it in the site settings, or in the system settings for the browser.'),
+					unsupported: this.t('llmchat', 'This browser offers no position. It needs https.'),
+				}[error.reason] ?? this.t('llmchat', 'Allowed, but the device did not find its position just now.')
+			}
+		},
+
 		reset() {
+			this.locationProblem = ''
 			this.form = emptyForm(this.config.connections[0]?.id ?? null)
 		},
 

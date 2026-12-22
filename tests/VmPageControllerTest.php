@@ -44,8 +44,19 @@ namespace OCP\AppFramework\Http {
 		}
 	}
 
+	class FeaturePolicy {
+		/** @var list<string> */
+		public array $geoLocationDomains = [];
+
+		public function addAllowedGeoLocationDomain(string $domain): self {
+			$this->geoLocationDomains[] = $domain;
+			return $this;
+		}
+	}
+
 	class TemplateResponse {
 		private ?ContentSecurityPolicy $csp = null;
+		private ?FeaturePolicy $featurePolicy = null;
 		public function __construct(...$args) {
 		}
 		public function setContentSecurityPolicy(ContentSecurityPolicy $csp): void {
@@ -53,6 +64,12 @@ namespace OCP\AppFramework\Http {
 		}
 		public function getContentSecurityPolicy(): ?ContentSecurityPolicy {
 			return $this->csp;
+		}
+		public function setFeaturePolicy(FeaturePolicy $featurePolicy): void {
+			$this->featurePolicy = $featurePolicy;
+		}
+		public function getFeaturePolicy(): ?FeaturePolicy {
+			return $this->featurePolicy;
 		}
 	}
 }
@@ -245,6 +262,12 @@ namespace {
 		checkVmPage($csp?->workerDomains === ["'self'"], 'same-origin worker CSP missing');
 		checkVmPage($csp?->connectDomains === [], 'offline page gained a connect source');
 		checkVmPage($initialState->values['vm_manifest'] === [], 'missing manifest fallback is not empty');
+	});
+
+	runVmPageTest('the browser may ask for the position, but only for this origin', static function (): void {
+		[$controller] = vmPageFixture();
+		$policy = $controller->index()->getFeaturePolicy();
+		checkVmPage($policy?->geoLocationDomains === ["'self'"], 'geolocation is not limited to this origin');
 	});
 
 	runVmPageTest('only the active WISP origin joins legacy connect sources', static function (): void {

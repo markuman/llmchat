@@ -21,6 +21,7 @@ use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
 use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
 use OCP\AppFramework\Http\ContentSecurityPolicy;
+use OCP\AppFramework\Http\FeaturePolicy;
 use OCP\AppFramework\Http\TemplateResponse;
 use OCP\AppFramework\Services\IInitialState;
 use OCP\IRequest;
@@ -132,6 +133,13 @@ class PageController extends Controller {
 					: ''
 			)
 		);
+
+		// Nextcloud switches geolocation off for every page, and then the
+		// browser refuses without asking anybody. This only lets the question
+		// through: the user still has to allow it, and to enable the tool.
+		$featurePolicy = new FeaturePolicy();
+		$featurePolicy->addAllowedGeoLocationDomain("'self'");
+		$response->setFeaturePolicy($featurePolicy);
 
 		return $response;
 	}

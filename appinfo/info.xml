@@ -23,9 +23,9 @@ Features:
 * Streaming responses with a stop button, edit-and-retry, regenerate — including regenerating the
   same question with a different profile or model
 * Full-text search across your local chat history
-* Optional agent tools: web search via your own SearXNG, page fetching, clock, and read-only
-  access to your own Nextcloud (Unified Search, Collectives, files, PDF text) — no MCP server,
-  no extra container, no app password needed
+* Optional agent tools: web search via your own SearXNG, page fetching, clock, current
+  position (with your browser's permission), and read-only access to your own Nextcloud (Unified
+  Search, Collectives, files, PDF text) — no MCP server, no extra container, no app password needed
 * External MCP servers (Streamable HTTP, tools only) with token or OAuth 2.1 sign-in — proxied by
   the server, so their tokens never reach the browser, and every call asks first
 * Skills: Markdown files in your own Files where you write down how a kind of question should be

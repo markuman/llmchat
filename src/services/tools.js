@@ -4,6 +4,7 @@
  * Split by where they run:
  *
  * - `datetime` — answered locally, that is the whole point (client clock).
+ * - `location` — answered locally too, after the browser's own permission.
  * - `web_search` — the browser queries the user's SearXNG instance directly.
  *   Possible because SearXNG can be told to send `Access-Control-Allow-Origin`;
  *   the Nextcloud server never sees the search terms.
@@ -22,6 +23,7 @@ import axios from '@nextcloud/axios'
 import { generateUrl } from '@nextcloud/router'
 import { api } from './api.js'
 import { downscaleImage, PROVIDER_MAX_BYTES } from './image.js'
+import { getPosition } from './location.js'
 import * as mcp from './mcp.js'
 import * as nc from './nextcloud.js'
 import { pdfPageToImage, pdfToText } from './pdf.js'
@@ -39,7 +41,7 @@ import { checkSkillUrl, fetchForSkill } from './skills.js'
  * "read" are much easier for a model to aim at than one call with a mode
  * parameter.
  */
-export const TOOL_IDS = ['datetime', 'ask_user', 'web_search', 'web_fetch', 'nc_read', 'skills', 'mcp', 'linux_vm', 'nc_vm_bridge']
+export const TOOL_IDS = ['datetime', 'location', 'ask_user', 'web_search', 'web_fetch', 'nc_read', 'skills', 'mcp', 'linux_vm', 'nc_vm_bridge']
 
 /** Hard cap on how much a single `ask_user` call may ask (issue #15). */
 export const MAX_QUESTIONS = 5
@@ -62,8 +64,11 @@ export const MAX_QUESTIONS = 5
  * *is* the approval, given once instead of on every weather question. Note
  * how much narrower that is than `web_fetch`, which takes any URL the model
  * can think of and therefore always asks.
+ *
+ * `location` is in although it runs in the browser: the permission there says
+ * that this page may know the position, not that a model provider may.
  */
-export const APPROVAL_TOOLS = ['web_fetch', 'nc_read', 'mcp', 'linux_vm', 'nc_vm_bridge']
+export const APPROVAL_TOOLS = ['location', 'web_fetch', 'nc_read', 'mcp', 'linux_vm', 'nc_vm_bridge']
 
 /**
  * Tools that ask even when the profile switched approval off (issue #11).
@@ -106,6 +111,26 @@ const DEFINITIONS = {
 			description: 'Get the current local date and time of the user, including timezone. '
 				+ 'Use this whenever the answer depends on the current date or time.',
 			parameters: { type: 'object', properties: {}, required: [] },
+		},
+	}],
+	location: [{
+		type: 'function',
+		function: {
+			name: 'get_current_location',
+			description: 'Get the current position of the user\'s device as coordinates (WGS 84) with '
+				+ 'the accuracy in metres. There is no address in the result. Use this only when '
+				+ 'the answer depends on where the user is and they did not name a place.',
+			parameters: {
+				type: 'object',
+				properties: {
+					precise: {
+						type: 'boolean',
+						description: 'Use GPS if the device has it. Slower, so only when a few '
+							+ 'metres matter. Defaults to false.',
+					},
+				},
+				required: [],
+			},
 		},
 	}],
 	// Issue #15. The one tool whose result comes from the user rather than
@@ -927,6 +952,14 @@ export async function executeTool(call, enabled = [], options = {}) {
 				return {
 					content: JSON.stringify(result),
 					summary: result.locale_string,
+				}
+			}
+
+			case 'get_current_location': {
+				const result = await getPosition({ precise: args.precise === true, signal: options.signal })
+				return {
+					content: JSON.stringify(result),
+					summary: `${result.latitude}, ${result.longitude} (±${result.accuracy_m} m)`,
 				}
 			}
 
