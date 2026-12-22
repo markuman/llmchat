@@ -89,6 +89,21 @@
 				the modal that has them all.
 			-->
 			<div class="nav__footer">
+				<!--
+					The header is hidden here (mobile focus), so this is the only
+					way out. Files rather than `/`: with llmchat as the default
+					app, `/` would lead straight back.
+				-->
+				<NcButton
+					v-if="isMobile && config.settings.mobile_focus"
+					wide
+					variant="tertiary"
+					:href="nextcloudUrl">
+					<template #icon>
+						<ArrowLeft :size="20" />
+					</template>
+					{{ t('llmchat', 'Back to Nextcloud') }}
+				</NcButton>
 				<NcButton wide @click="$emit('openManager', 'general')">
 					<template #icon>
 						<Cog :size="20" />
@@ -101,6 +116,8 @@
 </template>
 
 <script>
+import { generateUrl } from '@nextcloud/router'
+import { useIsMobile } from '@nextcloud/vue/composables/useIsMobile'
 import NcActionButton from '@nextcloud/vue/components/NcActionButton'
 import NcAppNavigation from '@nextcloud/vue/components/NcAppNavigation'
 import NcAppNavigationCaption from '@nextcloud/vue/components/NcAppNavigationCaption'
@@ -109,6 +126,7 @@ import NcAppNavigationNew from '@nextcloud/vue/components/NcAppNavigationNew'
 import NcAppNavigationSearch from '@nextcloud/vue/components/NcAppNavigationSearch'
 import NcButton from '@nextcloud/vue/components/NcButton'
 import Archive from 'vue-material-design-icons/Archive.vue'
+import ArrowLeft from 'vue-material-design-icons/ArrowLeft.vue'
 import Cog from 'vue-material-design-icons/Cog.vue'
 import Delete from 'vue-material-design-icons/Delete.vue'
 import MessageText from 'vue-material-design-icons/MessageText.vue'
@@ -128,6 +146,7 @@ export default {
 
 	components: {
 		Archive,
+		ArrowLeft,
 		Cog,
 		Delete,
 		MessageText,
@@ -147,6 +166,8 @@ export default {
 		return {
 			chat: useChatStore(),
 			config: useConfigStore(),
+			isMobile: useIsMobile(),
+			nextcloudUrl: generateUrl('/apps/files/'),
 		}
 	},
 
@@ -254,6 +275,9 @@ export default {
 
 <style scoped>
 .nav__footer {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
 	padding: 8px;
 }
 

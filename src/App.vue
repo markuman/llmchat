@@ -121,6 +121,17 @@ export default {
 		}
 	},
 
+	watch: {
+		// Hidden is the CSS default, so the header does not flash while the
+		// app loads. Only opting out needs a class.
+		'config.settings.mobile_focus': {
+			immediate: true,
+			handler(enabled) {
+				document.body.classList.toggle('llmchat-show-header', enabled === false)
+			},
+		},
+	},
+
 	mounted() {
 		this.chat.init({ prompt: initialPrompt() })
 	},

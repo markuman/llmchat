@@ -46,6 +46,7 @@ class SettingsController extends ApiController {
 		mixed $vm_idle_minutes = null,
 		mixed $vm_network = null,
 		mixed $vm_wisp_url = null,
+		?bool $mobile_focus = null,
 	): DataResponse {
 		$data = array_filter([
 			'archive_folder' => $archive_folder,
@@ -63,6 +64,7 @@ class SettingsController extends ApiController {
 			'vm_idle_minutes' => $vm_idle_minutes,
 			'vm_network' => $vm_network,
 			'vm_wisp_url' => $vm_wisp_url,
+			'mobile_focus' => $mobile_focus,
 		], static fn ($v) => $v !== null);
 
 		return $this->handle(fn () => $this->service->update($this->uid(), $data));

@@ -29,6 +29,13 @@
 			</NcCheckboxRadioSwitch>
 
 			<NcCheckboxRadioSwitch
+				:modelValue="config.settings.mobile_focus"
+				type="switch"
+				@update:modelValue="save('mobile_focus', $event)">
+				{{ t('llmchat', 'Hide the Nextcloud header on small screens') }}
+			</NcCheckboxRadioSwitch>
+
+			<NcCheckboxRadioSwitch
 				:modelValue="config.settings.markdown_rendering"
 				type="switch"
 				@update:modelValue="save('markdown_rendering', $event)">

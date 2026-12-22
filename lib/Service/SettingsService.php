@@ -21,6 +21,9 @@ class SettingsService {
 		'archive_folder' => '/LLM Chats',
 		'archive_target' => 'files',
 		'compact_mode' => false,
+		// Hides the Nextcloud header on small screens, where it costs more room
+		// than it is worth. The navigation has a way back.
+		'mobile_focus' => true,
 		'markdown_rendering' => true,
 		'show_reasoning' => true,
 		// Off by default: Enter adds a line break, Shift+Enter sends — the
@@ -117,7 +120,7 @@ class SettingsService {
 
 	private function cast(string $key, string $raw): mixed {
 		return match ($key) {
-			'compact_mode', 'markdown_rendering', 'show_reasoning', 'skills_enabled', 'enter_sends' => $raw === '1',
+			'compact_mode', 'mobile_focus', 'markdown_rendering', 'show_reasoning', 'skills_enabled', 'enter_sends' => $raw === '1',
 			'default_profile_id' => (int)$raw,
 			'max_tool_rounds' => self::clampToolRounds((int)$raw),
 			'vm_enabled' => $raw === '1',
@@ -136,7 +139,7 @@ class SettingsService {
 
 	private function serialize(string $key, mixed $value): string {
 		return match ($key) {
-			'compact_mode', 'markdown_rendering', 'show_reasoning', 'skills_enabled', 'enter_sends' => $value ? '1' : '0',
+			'compact_mode', 'mobile_focus', 'markdown_rendering', 'show_reasoning', 'skills_enabled', 'enter_sends' => $value ? '1' : '0',
 			'archive_folder' => $this->normalizeFolder((string)$value),
 			'archive_target' => in_array($value, ['files'], true) ? $value : 'files',
 			'searxng_url' => $this->normalizeSearxngUrl((string)$value),

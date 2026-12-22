@@ -52,6 +52,7 @@ const DEFAULT_SETTINGS = {
 	archive_folder: '/LLM Chats',
 	archive_target: 'files',
 	compact_mode: false,
+	mobile_focus: true,
 	markdown_rendering: true,
 	show_reasoning: true,
 	enter_sends: false,

@@ -238,3 +238,23 @@ body[data-themes*='light'] {
 	line-height: 1.4;
 	font-size: 0.94em;
 }
+
+/*
+ * Focus mode: no Nextcloud header on small screens. The variables are set on
+ * #content, never on body: NcModal is teleported to body and sizes its own
+ * header with --header-height. --body-height has to be repeated because it is
+ * computed further up and would keep the height of the hidden header.
+ */
+@media (width < 1024px) {
+	body:has(> #content.app-llmchat):not(.llmchat-show-header) > #header {
+		display: none;
+	}
+
+	body:not(.llmchat-show-header) > #content.app-llmchat {
+		--header-height: 0px;
+		--body-container-margin: 0px;
+		--body-container-radius: 0px;
+		--body-height: calc(100% - env(safe-area-inset-bottom));
+		border-radius: 0;
+	}
+}

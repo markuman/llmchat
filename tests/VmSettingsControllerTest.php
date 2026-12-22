@@ -188,6 +188,15 @@ namespace {
 		checkVmController($config->values['enter_sends'] === '0', 'legacy enter_sends false was filtered out');
 	});
 
+	runVmControllerTest('mobile focus defaults to on and can be switched off', static function (): void {
+		[$config, $controller] = vmControllerFixture();
+		checkVmController($controller->show()->getData()['mobile_focus'] === true, 'mobile_focus is not on by default');
+		$response = $controller->update(mobile_focus: false);
+		checkVmController($response->getStatus() === 200, 'mobile_focus update failed');
+		checkVmController($config->values['mobile_focus'] === '0', 'mobile_focus false was filtered out');
+		checkVmController($response->getData()['mobile_focus'] === false, 'mobile_focus false was not returned');
+	});
+
 	echo "summary: $tests tests, $failures failures\n";
 	exit($failures === 0 ? 0 : 1);
 }
