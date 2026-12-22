@@ -66,14 +66,15 @@
 					:accept="fileAccept"
 					@change="onFileInput">
 
-				<!-- stands in for the status bar and the closed dock, which small screens do not show -->
+				<!-- the only way in: a closed dock takes no room of its own -->
 				<NcButton
-					v-if="isMobile && config.settings.vm_enabled"
+					v-if="config.settings.vm_enabled"
 					class="composer__tool"
-					:class="{ 'composer__tool--error': vmFailed }"
+					:class="{ 'composer__tool--error': vmFailed && !vm.terminal_open }"
 					variant="tertiary"
 					:aria-label="t('llmchat', 'Linux VM: {status}', { status: vm.status })"
 					:title="t('llmchat', 'Linux VM: {status}', { status: vm.status })"
+					:pressed="vm.terminal_open"
 					@click="vm.toggleDock(chat.activeProfile)">
 					<template #icon>
 						<Console :size="20" />
@@ -154,13 +155,6 @@
 			Small screens have it in the chat menu, see ChatHeader.
 		-->
 		<div v-if="!isMobile" class="composer__status">
-			<NcButton
-				v-if="config.settings.vm_enabled"
-				class="composer__vm"
-				variant="tertiary"
-				@click="vm.toggleDock(chat.activeProfile)">
-				{{ t('llmchat', 'linux-vm · {status}', { status: vm.status }) }}
-			</NcButton>
 			<span v-if="chat.activeProfile" class="composer__model">
 				{{ chat.activeProfile.model }}
 			</span>
@@ -382,6 +376,10 @@ export default {
 			this.$nextTick(this.focusEnd)
 		},
 
+		// the split view allows less height, and a hidden textarea has none
+		'vm.view': function() {
+			this.$nextTick(this.autogrow)
+		},
 	},
 
 	mounted() {
@@ -569,9 +567,12 @@ export default {
 			}
 
 			el.style.height = 'auto'
-			// innerHeight shrinks with the keyboard: a long draft must not
-			// push the conversation off a small screen
-			const max = this.isMobile ? Math.max(88, Math.round(window.innerHeight * 0.3)) : 320
+			// A long draft must not push the conversation out of a small screen
+			// (innerHeight shrinks with the keyboard) or out of its half.
+			const share = this.vm.view === 'split' ? 0.15 : 0.3
+			const max = this.isMobile || this.vm.view === 'split'
+				? Math.max(88, Math.round(window.innerHeight * share))
+				: 320
 			el.style.height = `${Math.min(el.scrollHeight, max)}px`
 		},
 
@@ -752,6 +753,10 @@ export default {
 	border-radius: 50%;
 }
 
+.composer__box .composer__tool--error {
+	color: var(--color-element-error);
+}
+
 /* the profile switcher as a borderless chip inside the toolbar. The scope
    attribute lands on .composer__toolbar (ours), so these selectors come
    out at (0,5,0) — ahead of NcSelect's own .nc-select… .vs__dropdown-toggle
@@ -811,19 +816,19 @@ export default {
 	font-size: 0.78em;
 }
 
-.composer__status .composer__vm {
-	min-height: 24px;
-	height: 24px;
-	padding: 2px 6px;
-	font-size: 0.78em;
-}
-
 .composer__model {
 	font-family: var(--font-face-monospace, monospace);
 }
 
 .composer__hint {
 	margin-inline-start: auto;
+}
+
+/* in the split view of a very low window every line counts */
+@media (height < 500px) {
+	.composer__status {
+		display: none;
+	}
 }
 
 @media (width < 1024px) {
@@ -854,10 +859,6 @@ export default {
 		min-width: 40px;
 		height: 40px;
 		min-height: 40px;
-	}
-
-	.composer__box .composer__tool--error {
-		color: var(--color-element-error);
 	}
 }
 </style>

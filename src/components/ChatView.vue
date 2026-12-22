@@ -149,12 +149,24 @@ export default {
 		},
 	},
 
+	created() {
+		this.scrollerHeight = 0
+	},
+
 	mounted() {
+		// The keyboard, the split view and a growing draft all take height away
+		// without a scroll event. Whoever was at the end stays there.
+		this.resizeObserver = new ResizeObserver(() => {
+			this.scrollerHeight = this.$refs.scroller?.clientHeight ?? 0
+			this.scrollToBottom()
+		})
+		this.resizeObserver.observe(this.$refs.scroller)
 		document.addEventListener('keydown', this.onKeydown)
 		document.addEventListener('click', this.onCopyClick)
 	},
 
 	beforeUnmount() {
+		this.resizeObserver.disconnect()
 		clearTimeout(this.highlightTimer)
 		document.removeEventListener('keydown', this.onKeydown)
 		document.removeEventListener('click', this.onCopyClick)
@@ -163,7 +175,9 @@ export default {
 	methods: {
 		onScroll() {
 			const el = this.$refs.scroller
-			if (!el) {
+			// A new height that the observer has not handled yet, or no height
+			// at all behind the terminal: not the user scrolling away.
+			if (!el?.clientHeight || el.clientHeight !== this.scrollerHeight) {
 				return
 			}
 

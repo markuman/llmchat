@@ -53,25 +53,24 @@ test('focus mode can be switched off and has a way back to nextcloud', () => {
 	assert.match(navigation, /generateUrl\('\/apps\/files\/'\)/)
 })
 
-test('small screens replace status bar, closed dock and profile select', () => {
+test('small screens replace status bar and profile select', () => {
 	const composer = read('components/ChatComposer.vue')
 	assert.match(composer, /<div v-if="!isMobile" class="composer__status">/)
-	assert.match(composer, /v-if="isMobile && config\.settings\.vm_enabled"/)
 	assert.match(composer, /<NcActions\s+v-if="isMobile"\s+class="composer__profile-menu"/)
 	assert.match(composer, /<NcSelect\s+v-else/)
 	assert.match(mobileBlock(composer), /\.composer__textarea\s*\{[^}]*font-size:\s*16px;/)
 	assert.match(read('components/ChatHeader.vue'), /<NcActionText v-if="isMobile[^>]*activeProfile\.model/)
 })
 
-test('open terminal is not squeezed into a bottom sheet on small screens', () => {
-	const css = mobileBlock(read('components/VmDock.vue'))
-	assert.doesNotMatch(css, /position:\s*fixed/)
-	assert.doesNotMatch(css, /\.vm-dock__panel/)
-	const hidden = css.match(/\{\s*([^{}]*)\{\s*display:\s*none;/)?.[1] ?? ''
-	for (const selector of ['.vm-dock:not(.vm-dock--open)', '.vm-dock__context', '.vm-dock__meta', '.vm-dock__bar-toggle', '.vm-dock__prompt']) {
+test('open terminal gets the room on small screens and in the split view', () => {
+	const dock = read('components/VmDock.vue')
+	assert.match(dock, /'vm-dock--compact': isMobile \|\| vm\.view === 'split'/)
+	assert.doesNotMatch(dock, /position:\s*fixed/)
+	const hidden = dock.match(/((?:\.vm-dock--compact [.\w-]+,?\s*)+)\{\s*display:\s*none;/)?.[1] ?? ''
+	for (const selector of ['.vm-dock__context', '.vm-dock__meta', '.vm-dock__prompt']) {
 		assert.ok(hidden.includes(selector), `${selector} is hidden`)
 	}
-	assert.match(css, /\.vm-dock__bar\s*\{[^}]*padding-inline-start:/)
+	assert.match(dock, /\.vm-dock:not\(\.vm-dock--split\) \.vm-dock__bar\s*\{[^}]*padding-inline-start:/)
 })
 
 test('settings tabs scroll instead of shrinking', () => {

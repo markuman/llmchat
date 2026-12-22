@@ -14,8 +14,8 @@ test('vm dock lives in the vertical workspace instead of beside the chat', () =>
 	const content = app.match(/<NcAppContent\b[^>]*>([\s\S]*?)<\/NcAppContent>/)?.[1]
 	assert.ok(content, 'app content exists')
 	assert.equal((app.match(/<VmDock\b/g) ?? []).length, 1, 'exactly one dock is mounted')
-	assert.match(content, /<div class="llmchat-workspace">/)
-	assert.match(content, /<ChatView[^>]*v-show="!vm\.terminal_open"/)
+	assert.match(content, /<div\s+class="llmchat-workspace"/)
+	assert.match(content, /<ChatView[^>]*v-show="vm\.view !== 'terminal'"/)
 	assert.match(content, /<VmDock\b/)
 	assert.match(app, /\.llmchat-app-content\s*\{[^}]*flex:\s*1 1 0;[^}]*min-width:\s*0;/s)
 	assert.match(app, /\.llmchat-workspace\s*\{[^}]*flex:\s*1 1 auto;[^}]*flex-direction:\s*column;[^}]*width:\s*100%;[^}]*height:\s*100%;[^}]*min-width:\s*0;[^}]*min-height:\s*0;/s)
@@ -39,4 +39,22 @@ test('open terminal consumes the remaining width and height', () => {
 		> selectorSpecificity('.vm-dock__panel'),
 		'open override must beat the base panel regardless of source order',
 	)
+})
+
+test('a closed dock takes no room, the composer button opens it on every screen', () => {
+	assert.match(dock, /\.vm-dock:not\(\.vm-dock--open\)\s*\{\s*display:\s*none;/)
+	const composer = readFileSync(new URL('../../src/components/ChatComposer.vue', import.meta.url), 'utf8')
+	assert.match(composer, /<NcButton\s+v-if="config\.settings\.vm_enabled"\s+class="composer__tool"/)
+	assert.equal((composer.match(/vm\.toggleDock\(/g) ?? []).length, 1, 'exactly one button')
+})
+
+test('split view divides the height and shares its minimums with the drag handle', async () => {
+	const { MIN_CHAT_HEIGHT, MIN_DOCK_HEIGHT } = await import('../../src/services/split.js')
+	assert.match(app, /<SplitHandle v-if="vm\.view === 'split'" v-model="vm\.terminal_ratio"/)
+	const chat = app.match(/--split > :deep\(\.setup-hint\)\s*\{([^}]*)\}/)?.[1] ?? ''
+	const terminalHalf = app.match(/--split > :deep\(\.vm-dock\)\s*\{([^}]*)\}/)?.[1] ?? ''
+	assert.match(chat, /flex:\s*var\(--llm-split\) 1 0;/)
+	assert.match(terminalHalf, /flex:\s*calc\(1 - var\(--llm-split\)\) 1 0;/)
+	assert.ok(chat.includes(`min(${MIN_CHAT_HEIGHT}px,`), 'chat minimum')
+	assert.ok(terminalHalf.includes(`min(${MIN_DOCK_HEIGHT}px,`), 'terminal minimum')
 })

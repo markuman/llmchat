@@ -674,6 +674,31 @@ test('support smoke fails closed when jspi is missing and store permissions need
 	assert.deepEqual(store.current_run, { kind: 'vm_exec', generation: 1 })
 })
 
+test('dock views: split starts in the middle and both settings survive closing', async () => {
+	setActivePinia(createPinia())
+	const store = useVmStore()
+	const prepared = []
+	store.prepareForProfile = async (value) => prepared.push(value)
+	assert.equal(store.view, 'chat')
+	assert.equal(store.terminal_ratio, 0.5)
+
+	await store.toggleDock('p')
+	assert.equal(store.view, 'terminal')
+	await store.setView('split', 'p')
+	assert.equal(store.view, 'split')
+	assert.deepEqual(prepared, ['p'], 'switching between open views does not prepare the vm again')
+
+	store.terminal_ratio = 0.7
+	await store.setView('chat', 'p')
+	assert.equal(store.view, 'chat')
+	store.applyServiceState({ status: 'ready', terminal_split: false, terminal_ratio: 0.1 })
+	await store.toggleDock('p')
+	assert.equal(store.view, 'split', 'the button brings back the last view')
+	assert.equal(store.terminal_ratio, 0.7)
+	await store.setView('terminal', 'p')
+	assert.equal(store.view, 'terminal')
+})
+
 test('snapshot records keep blob and metadata atomic and owner databases separate', async () => {
 	const factory = new IDBFactory()
 	const one = createSnapshotStore({ indexedDB: factory, dbName: 'llmchat-vm-one' })

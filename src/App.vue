@@ -3,9 +3,13 @@
 		<ChatNavigation @openManager="openManager" />
 
 		<NcAppContent class="llmchat-app-content">
-			<div class="llmchat-workspace">
-				<SetupHint v-if="!config.hasProfiles" v-show="!vm.terminal_open" @openManager="openManager(null)" />
-				<ChatView v-if="config.hasProfiles" v-show="!vm.terminal_open" />
+			<div
+				class="llmchat-workspace"
+				:class="{ 'llmchat-workspace--split': vm.view === 'split' }"
+				:style="{ '--llm-split': vm.terminal_ratio }">
+				<SetupHint v-if="!config.hasProfiles" v-show="vm.view !== 'terminal'" @openManager="openManager(null)" />
+				<ChatView v-if="config.hasProfiles" v-show="vm.view !== 'terminal'" />
+				<SplitHandle v-if="vm.view === 'split'" v-model="vm.terminal_ratio" />
 
 				<!-- exactly one cross-chat dock and exactly one mounted terminal -->
 				<VmDock @openManager="openManager('vm')" />
@@ -30,6 +34,7 @@ import ChatNavigation from './components/ChatNavigation.vue'
 import ChatView from './components/ChatView.vue'
 import ManagerModal from './components/ManagerModal.vue'
 import SetupHint from './components/SetupHint.vue'
+import SplitHandle from './components/SplitHandle.vue'
 import ToolApproval from './components/ToolApproval.vue'
 import ToolQuestions from './components/ToolQuestions.vue'
 import VmDock from './components/VmDock.vue'
@@ -102,6 +107,7 @@ export default {
 		NcAppContent,
 		NcContent,
 		SetupHint,
+		SplitHandle,
 		ToolApproval,
 		ToolQuestions,
 		VmDock,
@@ -192,5 +198,21 @@ export default {
 	flex: 1 1 auto;
 	height: auto;
 	min-height: 0;
+}
+
+/*
+ * Split view: both halves share the height by --llm-split. The minimums are the
+ * ones from services/split.js; half of the height wins where both do not fit.
+ */
+.llmchat-workspace--split > :deep(.chat),
+.llmchat-workspace--split > :deep(.setup-hint) {
+	flex: var(--llm-split) 1 0;
+	min-height: min(240px, 50% - 4px);
+	overflow: hidden;
+}
+
+.llmchat-workspace--split > :deep(.vm-dock) {
+	flex: calc(1 - var(--llm-split)) 1 0;
+	min-height: min(240px, 50% - 4px);
 }
 </style>

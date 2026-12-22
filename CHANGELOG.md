@@ -15,15 +15,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
   continued. The new text is appended to the same message. This runs without tools.
 - Phones and tablets keep the screen on while an answer is running, where the browser allows it.
 
+- **Chat and terminal together.** The Linux VM has three views: chat only, both, terminal
+  only. The divider starts in the middle and can be dragged with mouse, finger or arrow keys; a
+  double-click brings back equal halves.
+
 ### Changed
+- The Linux VM opens from a button in the composer, on every screen. The bar at the bottom that
+  was always visible and the entry in the status bar are gone.
 - On small screens the profile is picked from a menu that does not open the keyboard. Model and
-  token count are in the chat menu, the Linux VM is a button in the composer.
+  token count are in the chat menu.
 - On small screens the open VM terminal uses the full height instead of a bottom sheet.
 - On touch screens Enter always adds a line break, regardless of **Send with Enter**.
 - The page shrinks with the on-screen keyboard instead of disappearing behind it.
 - VM assets are unchanged from 4.0.3; no VM migration.
 
 ### Fixed
+- The chat stays at the last message when its height changes, for example with the keyboard.
 - A connection lost in the middle of an answer no longer deletes the text that had already
   arrived. Android cuts connections of apps in the background.
 - An answer that cannot be stored in the browser stays visible instead of disappearing.

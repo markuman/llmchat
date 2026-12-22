@@ -624,6 +624,8 @@ the profile's **Ask before each tool call** setting. When that setting is enable
 or transfer is shown in full before anything executes; when it is disabled, the normalized
 request is still prepared and authorized once by profile policy. MCP calls always ask.
 
+* The terminal button in the composer opens the VM. Three views: chat only, both, terminal only.
+  Drag the divider to resize, double-click it for equal halves.
 * The workspace is local to this browser storage context for the logged-in Nextcloud user.
   All VM-authorized chats there share it; another browser profile or device gets an independent
   VM, not a replica. Deleting chats does not delete the VM disk or snapshots.

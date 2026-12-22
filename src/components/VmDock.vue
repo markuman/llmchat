@@ -1,7 +1,11 @@
 <template>
 	<div
 		class="vm-dock"
-		:class="{ 'vm-dock--open': vm.terminal_open }"
+		:class="{
+			'vm-dock--open': vm.terminal_open,
+			'vm-dock--split': vm.view === 'split',
+			'vm-dock--compact': isMobile || vm.view === 'split',
+		}"
 		data-vm-ui
 		@keydown="onKeydown">
 		<div class="vm-dock__bar">
@@ -15,15 +19,20 @@
 				linux-vm · {{ vm.status }} · {{ vm.network_status }}
 			</button>
 			<span class="vm-dock__context">{{ t('llmchat', 'Lokaler Workspace dieses Browsers für den angemeldeten Nextcloud-Benutzer; kein Geräteabgleich.') }}</span>
-			<NcButton v-if="vm.terminal_open" @click="closeDock">
-				{{ t('llmchat', 'chat') }}
-			</NcButton>
-			<NcButton
-				class="vm-dock__bar-toggle"
-				:variant="vm.terminal_open ? 'primary' : 'tertiary'"
-				@click="toggleDock">
-				{{ t('llmchat', 'linux-terminal') }}
-			</NcButton>
+			<div class="vm-dock__views" role="group" :aria-label="t('llmchat', 'View')">
+				<NcButton
+					v-for="entry in views"
+					:key="entry.id"
+					:pressed="vm.view === entry.id"
+					:aria-label="entry.label"
+					:title="entry.label"
+					variant="tertiary"
+					@click="vm.setView(entry.id, chat.activeProfile)">
+					<template #icon>
+						<component :is="entry.icon" :size="20" />
+					</template>
+				</NcButton>
+			</div>
 		</div>
 
 		<section v-show="vm.terminal_open" class="vm-dock__panel" :aria-label="t('llmchat', 'Linux VM dock')">
@@ -162,8 +171,12 @@
 <script>
 /* eslint no-control-regex: off -- this filter deliberately matches ANSI control sequences */
 import { showError, showSuccess } from '@nextcloud/dialogs'
+import { useIsMobile } from '@nextcloud/vue/composables/useIsMobile'
 import NcButton from '@nextcloud/vue/components/NcButton'
 import NcNoteCard from '@nextcloud/vue/components/NcNoteCard'
+import Console from 'vue-material-design-icons/Console.vue'
+import MessageText from 'vue-material-design-icons/MessageText.vue'
+import ViewAgendaOutline from 'vue-material-design-icons/ViewAgendaOutline.vue'
 import VmFileDialog from './VmFileDialog.vue'
 import VmTerminal from './VmTerminal.vue'
 import { useChatStore } from '../store/chat.js'
@@ -189,8 +202,11 @@ export default {
 	name: 'VmDock',
 
 	components: {
+		Console,
+		MessageText,
 		NcButton,
 		NcNoteCard,
+		ViewAgendaOutline,
 		VmFileDialog,
 		VmTerminal,
 	},
@@ -201,6 +217,7 @@ export default {
 		return {
 			chat: useChatStore(),
 			config: useConfigStore(),
+			isMobile: useIsMobile(),
 			vm: useVmStore(),
 		}
 	},
@@ -215,6 +232,14 @@ export default {
 	},
 
 	computed: {
+		views() {
+			return [
+				{ id: 'chat', label: this.t('llmchat', 'Chat only'), icon: 'MessageText' },
+				{ id: 'split', label: this.t('llmchat', 'Chat and terminal'), icon: 'ViewAgendaOutline' },
+				{ id: 'terminal', label: this.t('llmchat', 'Terminal only'), icon: 'Console' },
+			]
+		},
+
 		memoryMiB() {
 			return this.vm.actual_memory_mib ?? this.vm.memory_mib
 		},
@@ -652,40 +677,53 @@ export default {
 	outline-offset: 2px;
 }
 
-/* Closed, the dock is a button in the composer. Open, the terminal gets the room. */
-@media (width < 1024px) {
-	.vm-dock:not(.vm-dock--open),
-	.vm-dock__context,
-	.vm-dock__meta,
-	.vm-dock__bar-toggle,
-	.vm-dock__prompt {
-		display: none;
-	}
+/* closed, the dock is a button in the composer */
+.vm-dock:not(.vm-dock--open) {
+	display: none;
+}
 
-	/* the navigation toggle sits on top of the start of this bar */
-	.vm-dock__bar {
-		flex-wrap: nowrap;
-		padding-inline-start: calc(16px + var(--default-clickable-area, 44px));
-	}
+.vm-dock__views {
+	display: flex;
+	flex: 0 0 auto;
+	gap: 2px;
+	margin-inline-start: auto;
+}
 
-	.vm-dock__status {
-		flex: 1 1 auto;
-		min-width: 0;
-		overflow: hidden;
-		text-align: start;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
+/* the navigation toggle sits on top of the start of this bar */
+.vm-dock:not(.vm-dock--split) .vm-dock__bar {
+	padding-inline-start: calc(16px + var(--default-clickable-area, 44px));
+}
 
-	.vm-dock__header,
-	.vm-dock__controls {
-		flex-wrap: nowrap;
-		overflow-x: auto;
-	}
+/* small screens and the split view: one line per bar, the rest is terminal */
+.vm-dock--compact .vm-dock__context,
+.vm-dock--compact .vm-dock__meta,
+.vm-dock--compact .vm-dock__prompt {
+	display: none;
+}
 
-	.vm-dock__header > *,
-	.vm-dock__controls > * {
-		flex: 0 0 auto;
-	}
+.vm-dock--compact .vm-dock__status {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.vm-dock--compact .vm-dock__bar,
+.vm-dock--compact .vm-dock__header,
+.vm-dock--compact .vm-dock__controls {
+	flex-wrap: nowrap;
+}
+
+/* they scroll sideways, so without `flex` they would shrink in height */
+.vm-dock--compact .vm-dock__header,
+.vm-dock--compact .vm-dock__controls {
+	flex: 0 0 auto;
+	overflow-x: auto;
+}
+
+.vm-dock--compact .vm-dock__header > *,
+.vm-dock--compact .vm-dock__controls > * {
+	flex: 0 0 auto;
 }
 </style>

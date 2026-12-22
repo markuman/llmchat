@@ -7,6 +7,7 @@
 
 import { linkTo } from '@nextcloud/router'
 import { defineStore } from 'pinia'
+import { DEFAULT_SPLIT } from '../services/split.js'
 import {
 	normalizeExecRequest,
 	VmOwnershipError,
@@ -36,6 +37,10 @@ export function initialVmState() {
 		queue_length: 0,
 		pty_status: 'closed',
 		terminal_open: false,
+		/** Open together with the chat instead of in its place. Kept while closed. */
+		terminal_split: false,
+		/** Share of the height the chat gets in the split view. */
+		terminal_ratio: DEFAULT_SPLIT,
 		terminal_error: null,
 		memory_mib: 512,
 		actual_memory_mib: null,
@@ -405,6 +410,13 @@ export const useVmStore = defineStore('vm', {
 	getters: {
 		canUseVm: (state) => (profile) => canUseVm(state, profile),
 		canBridge: (state) => (profile) => canBridge(state, profile),
+		/** What the workspace shows: 'chat', 'split' or 'terminal'. */
+		view: (state) => {
+			if (!state.terminal_open) {
+				return 'chat'
+			}
+			return state.terminal_split ? 'split' : 'terminal'
+		},
 		lifecycleBusy: (state) => ['booting', 'suspending', 'restarting'].includes(state.status),
 	},
 	actions: {
@@ -421,7 +433,7 @@ export const useVmStore = defineStore('vm', {
 			const patch = {}
 			for (const key of Object.keys(initialVmState())) {
 				// Dock visibility and the enriched activity log belong to this store.
-				if (!['terminal_open', 'activity', 'manifest_ready'].includes(key) && Object.hasOwn(snapshot, key)) {
+				if (!['terminal_open', 'terminal_split', 'terminal_ratio', 'activity', 'manifest_ready'].includes(key) && Object.hasOwn(snapshot, key)) {
 					patch[key] = snapshot[key]
 				}
 			}
@@ -635,6 +647,21 @@ export const useVmStore = defineStore('vm', {
 			}
 			await this.openDock(profile)
 			return true
+		},
+
+		/**
+		 * @param {string} view 'chat', 'split' or 'terminal'
+		 * @param {object|null} profile profile the VM is prepared for when the dock opens
+		 */
+		async setView(view, profile) {
+			if (view === 'chat') {
+				this.closeDock()
+				return
+			}
+			this.patch({ terminal_split: view === 'split' })
+			if (!this.terminal_open) {
+				await this.openDock(profile)
+			}
 		},
 
 		setTerminalError(message) {
