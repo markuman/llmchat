@@ -5,6 +5,32 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+## 4.1.0 – 2026-12-22
+
+### Added
+- **Focus mode on small screens.** Below 1024 px the Nextcloud header is hidden and the chat
+  uses the whole screen. The navigation has a **Back to Nextcloud** button instead. On by
+  default, *Settings → General* switches it off.
+- **Continue.** An answer that was cut off, by a lost connection or by the stop button, can be
+  continued. The new text is appended to the same message. This runs without tools.
+- Phones and tablets keep the screen on while an answer is running, where the browser allows it.
+
+### Changed
+- On small screens the profile is picked from a menu that does not open the keyboard. Model and
+  token count are in the chat menu, the Linux VM is a button in the composer.
+- On small screens the open VM terminal uses the full height instead of a bottom sheet.
+- On touch screens Enter always adds a line break, regardless of **Send with Enter**.
+- The page shrinks with the on-screen keyboard instead of disappearing behind it.
+- VM assets are unchanged from 4.0.3; no VM migration.
+
+### Fixed
+- A connection lost in the middle of an answer no longer deletes the text that had already
+  arrived. Android cuts connections of apps in the background.
+- An answer that cannot be stored in the browser stays visible instead of disappearing.
+- The settings tabs are readable on narrow screens; they scroll instead of being cut to one letter.
+- The navigation toggle no longer covers the VM status on small screens.
+- The "stopped" label was white on light yellow.
+
 ## 4.0.3 – 2026-12-20
 
 ### Fixed

@@ -116,6 +116,12 @@ streaming responses, stop button, edit-and-retry, regenerate — with any profil
 </td></tr>
 <tr><td valign="top">
 
+### 📱 At home on a phone
+On small screens the Nextcloud header steps aside and the chat gets the whole display; **Back to
+Nextcloud** in the navigation brings you out again. Switch apps while an answer is running and the
+connection may be cut. What had arrived stays, and **Continue** picks up where it stopped, in the
+same message.
+
 ### 🧠 Memory you can read
 What the model knows about you is one Markdown file in your Files. Open it, edit it, version it.
 A short recap after each answer keeps it current; `/remember` and `/forget` for the rest.

@@ -71,6 +71,7 @@
 /.gitignore
 /.deployignore
 /nextcloud-llm-app-spec.md
+/mobile.md
 
 # secrets — basename rules at any depth. These includes must precede the
 # corresponding excludes; broader directory exclusions above still win.

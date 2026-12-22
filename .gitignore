@@ -17,4 +17,5 @@ __pycache__/
 
 # design documents and local worktrees, not part of the app
 nextcloud-llm-app-spec.md
+mobile.md
 vm.md
