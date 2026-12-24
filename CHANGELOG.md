@@ -5,6 +5,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+## 4.2.2 – 2026-12-24
+
+### Fixed
+- **No answer after many tool calls.** Once the tool budget was used up, the model got a last
+  request without tools but was never told so. Many then asked for another tool or wrote only
+  reasoning, and the answer stayed empty. The last request now says that no more tool calls are
+  available, and a model that still returns nothing is asked once more. Tool calls requested
+  after the budget are no longer executed.
+- **A chat with an empty answer was broken on Mistral** ("Assistant message must have either
+  content or tool_calls"). Empty answers are no longer sent to the model, so existing chats work
+  again without editing them.
+- An answer without text now says so, and whether the token limit was the reason.
+
 ## 4.2.1 – 2026-12-22
 
 ### Fixed

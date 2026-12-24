@@ -45,7 +45,11 @@ const DAY = 24 * 60 * 60 * 1000
  * @return {boolean} goes to the model
  */
 function isConversation(message) {
-	return message.role === 'user' || message.role === 'assistant'
+	// An assistant message without text says nothing to the model, and strict
+	// backends (Mistral) reject the whole request because of it. Checked here
+	// rather than when saving, so chats that already contain one work again.
+	return message.role === 'user'
+		|| (message.role === 'assistant' && String(message.content ?? '').trim() !== '')
 }
 
 /**
@@ -119,6 +123,26 @@ const MCP_UNUSABLE_STATES = {
 /** Sent along when a cut-off answer is continued; never stored, never shown. */
 const CONTINUE_PROMPT = 'Your previous answer was cut off. Continue exactly where it stopped. '
 	+ 'Do not repeat anything and do not add an introduction.'
+
+/** Sent along once tools are no longer offered; never stored, never shown. */
+const ANSWER_PROMPT = 'There are no more tool calls available for this answer. '
+	+ 'Do not request any. Answer the user now with what you have, '
+	+ 'and say so if something could not be found.'
+
+/**
+ * Puts ANSWER_PROMPT at the end of the last tool result. Not a message of its
+ * own: a user turn directly after a tool turn is not valid everywhere.
+ *
+ * @param {Array} messages working copy of the agent loop
+ * @return {Array} copy with the note, unchanged without a tool result
+ */
+function withAnswerPrompt(messages) {
+	const index = messages.findLastIndex((message) => message.role === 'tool')
+
+	return messages.map((message, i) => (i === index
+		? { ...message, content: `${message.content}\n\n${ANSWER_PROMPT}` }
+		: message))
+}
 
 export const useChatStore = defineStore('chat', {
 	state: () => ({
@@ -1072,6 +1096,11 @@ export const useChatStore = defineStore('chat', {
 					usage: result.usage ?? null,
 					pending: false,
 				}
+				if (final.content.trim() === '') {
+					// kept for its tool log and reasoning; ChatMessage says why
+					// there is no text, isConversation() keeps it from the model
+					final.empty_reason = result.finishReason ?? 'unknown'
+				}
 
 				if (!this.canWriteOperation(context)) {
 					throw new DOMException('aborted', 'AbortError')
@@ -1290,7 +1319,8 @@ export const useChatStore = defineStore('chat', {
 		 * Bounded at the configured tool budget (3–7, the profile's own value
 		 * if it has one, otherwise the general setting): a model that keeps
 		 * calling tools gets one final round without tools instead of looping
-		 * forever.
+		 * forever. A model that used tools and then returns nothing at all is
+		 * asked once more, also without tools.
 		 *
 		 * @param {object} options loop options
 		 * @param {object} options.context fixed chat/profile/connection/history context
@@ -1417,23 +1447,43 @@ export const useChatStore = defineStore('chat', {
 
 			// ephemeral working copy — never persisted
 			const loopMessages = [...history]
-			let result = null
+			let result
+			// set after an empty reply: one more request, then it is over
+			let retrying = false
 
-			for (let round = 0; round <= maxRounds; round++) {
-				const lastRound = round === maxRounds
+			for (let round = 0; ; round++) {
+				const lastRound = retrying || round >= maxRounds
 				const tools = !lastRound && definitions.length > 0 ? definitions : undefined
 
 				result = await streamCompletion({
 					connection,
-					profile: effectiveProfile,
-					messages: loopMessages,
+					// a second identical request would likely end the same way
+					profile: retrying
+						? { ...effectiveProfile, system_prompt: appendToPrompt(effectiveProfile.system_prompt, ANSWER_PROMPT) }
+						: effectiveProfile,
+					messages: lastRound ? withAnswerPrompt(loopMessages) : loopMessages,
 					tools,
 					signal,
 					onDelta,
 				})
 
-				if (!result.toolCalls?.length) {
-					break
+				// Some models request tools even when none are offered. Nobody
+				// would read the results after the last round, so those calls
+				// are not run.
+				if (lastRound || !result.toolCalls?.length) {
+					const usedTools = loopMessages.length > history.length
+					const empty = splitThink(result.content).content.trim() === ''
+					// "length": the token limit is used up, asking again
+					// would only use it up again
+					if (!empty || retrying || !usedTools || result.finishReason === 'length') {
+						break
+					}
+					retrying = true
+					const target = context.messages.find((m) => m.id === placeholder.id)
+					if (target) {
+						target.content = ''
+					}
+					continue
 				}
 
 				// text produced alongside tool calls is intermediate thinking

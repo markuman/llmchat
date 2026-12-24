@@ -78,6 +78,10 @@ function resetHarness() {
 	harness.notifications = []
 	harness.mcpFunctions = new Set()
 	harness.completionContent = 'answer'
+	/** one entry per completion call; the plain answer once it is used up */
+	harness.script = []
+	harness.definitions = []
+	harness.executed = []
 	/** streamed before the completion resolves or throws */
 	harness.partial = ''
 	harness.generatedTitle = 'generated title'
@@ -219,6 +223,11 @@ Object.assign(harness.handlers, {
 		if (harness.gates.completion) {
 			await harness.gates.completion.promise
 		}
+		const scripted = harness.script.shift()
+		if (scripted) {
+			options.onDelta?.({ content: scripted.content ?? '', reasoning: scripted.reasoning ?? '' })
+			return { content: '', reasoning: '', usage: null, toolCalls: [], finishReason: 'stop', ...scripted }
+		}
 		if (harness.partial) {
 			options.onDelta?.({ content: harness.partial, reasoning: '' })
 		}
@@ -258,10 +267,14 @@ Object.assign(harness.handlers, {
 	},
 	toolDefinitionsFor: (enabled, options) => {
 		harness.calls.toolDefinitions.push({ enabled: [...enabled], options })
-		return []
+		return harness.definitions
 	},
-	executeTool: async () => {
-		throw new Error('unexpected tool execution')
+	executeTool: async (call) => {
+		if (harness.definitions.length === 0) {
+			throw new Error('unexpected tool execution')
+		}
+		harness.executed.push(call.id)
+		return { content: `result of ${call.id}`, summary: call.id }
 	},
 	describeFunction: () => null,
 	definitionsFor: async () => ({ definitions: [], instructions: [], failures: [] }),
@@ -988,4 +1001,95 @@ test('only a cut-off last answer can be continued', async () => {
 	assert.equal(await store.continueAnswer(), false, 'not the last message')
 	assert.equal(harness.calls.completions.length, 0)
 	assert.equal(store.generating, false)
+})
+
+/**
+ * A model that searches in every round of the budget (3 in setupStore).
+ *
+ * @param {...object} finals what it returns once the budget is spent
+ * @return {object} store and operation context
+ */
+function setupToolRun(...finals) {
+	const { store } = setupStore()
+	harness.definitions = [{ type: 'function', function: { name: 'web_search' } }]
+	harness.script = [...[1, 2, 3].map((n) => toolTurn(`search-${n}`)), ...finals]
+	const context = store.beginOperation()
+	context.messages.push(makeMessage('a-new', 'A', 'a new question'))
+	return { store, context }
+}
+
+function toolTurn(id) {
+	return { toolCalls: [{ id, type: 'function', function: { name: 'web_search', arguments: '{}' } }] }
+}
+
+test('the round after the tool budget has no tools and tells the model to answer', async () => {
+	const { store, context } = setupToolRun({ content: 'the answer' })
+	await store.complete(context)
+
+	assert.equal(harness.calls.completions.length, 4)
+	const last = harness.calls.completions[3]
+	assert.equal(last.tools, undefined)
+	assert.equal(last.messages.at(-1).role, 'tool')
+	assert.match(last.messages.at(-1).content, /^result of search-3\n\n.*no more tool calls/s)
+	// only the final request carries the note
+	assert.ok(harness.calls.completions.slice(0, 3)
+		.every((call) => !JSON.stringify(call.messages).includes('no more tool calls')))
+	assert.equal(harness.calls.finalWrites.at(-1).content, 'the answer')
+})
+
+test('tool calls after the budget are not executed, and the model is asked once more', async () => {
+	const { store, context } = setupToolRun(toolTurn('search-4'), { content: 'the answer' })
+	await store.complete(context)
+
+	assert.deepEqual(harness.executed, ['search-1', 'search-2', 'search-3'])
+	assert.equal(harness.calls.completions.length, 5)
+	assert.equal(harness.calls.completions[4].tools, undefined)
+	assert.match(harness.calls.completions[4].profile.system_prompt, /^prompt-a\n\n.*no more tool calls/s)
+	const final = harness.calls.finalWrites.at(-1)
+	assert.equal(final.content, 'the answer')
+	assert.equal(final.tool_log.length, 3)
+})
+
+test('text next to a tool call after the budget is the answer', async () => {
+	const { store, context } = setupToolRun({ ...toolTurn('search-4'), content: 'the answer' })
+	await store.complete(context)
+
+	assert.equal(harness.calls.completions.length, 4)
+	assert.equal(harness.calls.finalWrites.at(-1).content, 'the answer')
+})
+
+test('an empty reply inside the budget is asked again as well', async () => {
+	const { store } = setupStore()
+	harness.definitions = [{ type: 'function', function: { name: 'web_search' } }]
+	harness.script = [toolTurn('search-1'), { reasoning: 'hm' }, { content: 'the answer' }]
+	await store.complete(store.beginOperation())
+
+	assert.equal(harness.calls.completions.length, 3)
+	assert.equal(harness.calls.finalWrites.at(-1).content, 'the answer')
+})
+
+test('a reply cut off by the token limit is not asked again', async () => {
+	const { store, context } = setupToolRun({ reasoning: 'long', finishReason: 'length' })
+	await store.complete(context)
+
+	assert.equal(harness.calls.completions.length, 4)
+	assert.equal(harness.calls.finalWrites.at(-1).empty_reason, 'length')
+})
+
+test('an answer that stays empty is kept for display but never sent again', async () => {
+	const { store, context } = setupToolRun({ reasoning: 'hm' }, { reasoning: 'hm' })
+	await store.complete(context)
+
+	assert.equal(harness.calls.completions.length, 5)
+	const empty = store.messages.at(-1)
+	assert.equal(empty.content, '')
+	assert.equal(empty.empty_reason, 'stop')
+	assert.equal(empty.tool_log.length, 3)
+
+	harness.script = []
+	await store.send('?')
+	await waitFor(() => store.messages.at(-1).content === 'answer', 'the follow-up answer')
+	const sent = harness.calls.completions.at(-1).messages
+	assert.ok(sent.every((message) => message.role !== 'assistant' || message.content))
+	assert.equal(sent.at(-1).content, '?')
 })

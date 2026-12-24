@@ -122,6 +122,11 @@
 				<span /><span /><span />
 			</div>
 
+			<div v-else-if="emptyNotice" class="message__empty">
+				<AlertCircleOutline :size="16" />
+				{{ emptyNotice }}
+			</div>
+
 			<!-- eslint-disable-next-line vue/no-v-html -- sanitised in services/markdown.js -->
 			<div v-else class="llm-markdown" v-html="html" />
 
@@ -278,6 +283,18 @@ export default {
 		/** /remember and /forget — talk to the memory, not to the model */
 		isNote() {
 			return this.message.role === 'note'
+		},
+
+		/** Older chats contain empty answers without an empty_reason. */
+		emptyNotice() {
+			if (this.message.role !== 'assistant' || this.message.pending
+				|| String(this.message.content ?? '').trim() !== '') {
+				return ''
+			}
+
+			return this.message.empty_reason === 'length'
+				? this.t('llmchat', 'The token limit was reached before the model wrote an answer. Raise it in the profile, or switch reasoning off.')
+				: this.t('llmchat', 'The model returned no answer. Regenerate it, or ask again.')
 		},
 
 		roleLabel() {
@@ -588,6 +605,13 @@ details.message__memory {
 	display: flex;
 	gap: 6px;
 	margin-top: 6px;
+}
+
+.message__empty {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--color-text-maxcontrast);
 }
 
 .message__typing {
