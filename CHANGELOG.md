@@ -5,6 +5,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+## 4.3.0 – 2027-01-01
+
+### Added
+- **Direct browser connections for MCP servers.** Each server can now use the existing Nextcloud
+  proxy or connect directly from the browser. Direct mode supports Streamable HTTP with JSON and
+  SSE answers, sessions, no authentication or a bearer token, and localhost on the user's machine.
+  The MCP server must allow the Nextcloud origin through CORS; OAuth remains proxy-only.
+
+### Changed
+- Bearer tokens are returned to the owning browser only for direct client connections, where they
+  are required for the request. Proxy connections and OAuth tokens still never leave the server.
+- Direct MCP origins are added to the page's `connect-src`; adding or changing one asks for a reload.
+
+### Upgrading
+- The migration adds `llm_mcp_servers.connection_mode` with default `server`, so existing MCP
+  servers keep their current behavior. VM assets are unchanged from 4.2.2; no VM migration.
+
 ## 4.2.2 – 2026-12-24
 
 ### Fixed

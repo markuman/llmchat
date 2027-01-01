@@ -37,7 +37,7 @@ class McpController extends ApiController {
 	#[NoAdminRequired]
 	public function index(): DataResponse {
 		return $this->handle(fn () => array_map(
-			static fn ($s) => $s->jsonSerialize(),
+			fn ($s) => $this->service->serializeForBrowser($s),
 			$this->service->findAll($this->uid())
 		));
 	}
@@ -46,6 +46,7 @@ class McpController extends ApiController {
 	public function create(
 		string $name,
 		string $url,
+		string $connection_mode = 'server',
 		string $auth_type = 'none',
 		bool $enabled = true,
 		?string $token = null,
@@ -55,6 +56,7 @@ class McpController extends ApiController {
 		return $this->handle(fn () => $this->service->create($this->uid(), [
 			'name' => $name,
 			'url' => $url,
+			'connection_mode' => $connection_mode,
 			'auth_type' => $auth_type,
 			'enabled' => $enabled,
 			'token' => $token,
@@ -74,6 +76,7 @@ class McpController extends ApiController {
 		int $id,
 		?string $name = null,
 		?string $url = null,
+		?string $connection_mode = null,
 		?string $auth_type = null,
 		?bool $enabled = null,
 		?string $token = null,
@@ -82,6 +85,7 @@ class McpController extends ApiController {
 		$data = array_filter([
 			'name' => $name,
 			'url' => $url,
+			'connection_mode' => $connection_mode,
 			'auth_type' => $auth_type,
 			'enabled' => $enabled,
 			'token' => $token,

@@ -141,8 +141,12 @@ namespace OCA\LlmChat\Service {
 		}
 	}
 	class McpService {
+		public array $servers = [];
 		public function findAll(string $userId): array {
-			return [];
+			return $this->servers;
+		}
+		public function serializeForBrowser($server): array {
+			return $server->jsonSerialize();
 		}
 	}
 	class MemoryProfileService {
@@ -209,8 +213,25 @@ namespace {
 		}
 	}
 
+	final class VmPageMcpServer {
+		public function __construct(
+			private string $url,
+			private string $connectionMode = 'server',
+		) {
+		}
+		public function getUrl(): string {
+			return $this->url;
+		}
+		public function getConnectionMode(): string {
+			return $this->connectionMode;
+		}
+		public function jsonSerialize(): array {
+			return ['url' => $this->url, 'connection_mode' => $this->connectionMode];
+		}
+	}
+
 	/** @return array{PageController, VmPageInitialState} */
-	function vmPageFixture(array $settings = [], array $connections = [], array $skills = []): array {
+	function vmPageFixture(array $settings = [], array $connections = [], array $skills = [], array $mcpServers = []): array {
 		VmPageManifestFixture::$exists = false;
 		VmPageManifestFixture::$raw = false;
 		$settings = array_merge([
@@ -221,6 +242,8 @@ namespace {
 		$initialState = new VmPageInitialState();
 		$connectionService = new ConnectionService();
 		$connectionService->connections = $connections;
+		$mcpService = new McpService();
+		$mcpService->servers = $mcpServers;
 		$controller = new PageController(
 			new VmPageRequest(),
 			$initialState,
@@ -229,7 +252,7 @@ namespace {
 			new ProfileService(),
 			new SettingsService($settings),
 			new SkillService($skills),
-			new McpService(),
+			$mcpService,
 			new MemoryProfileService(),
 			'u'
 		);
@@ -309,6 +332,20 @@ namespace {
 		$csp = $controller->index()->getContentSecurityPolicy();
 		checkVmPage($csp?->connectDomains === [], 'master-off page gained a WISP connect source');
 		checkVmPage($csp?->wasmAllowed === true, 'master-off removed WASM CSP');
+	});
+
+	runVmPageTest('only direct MCP client origins join connect-src and duplicates collapse', static function (): void {
+		[$controller, $initialState] = vmPageFixture([], [], [], [
+			new VmPageMcpServer('http://127.0.0.1:39280/mcp', 'client'),
+			new VmPageMcpServer('http://127.0.0.1:39280/other', 'client'),
+			new VmPageMcpServer('https://mcp.example:8443/rpc', 'client'),
+			new VmPageMcpServer('https://proxy.example/rpc'),
+			new VmPageMcpServer('https://legacy.example/rpc', ''),
+		]);
+		$csp = $controller->index()->getContentSecurityPolicy();
+		$expected = ['http://127.0.0.1:39280', 'https://mcp.example:8443'];
+		checkVmPage($csp?->connectDomains === $expected, 'MCP connect-src mismatch: ' . json_encode($csp?->connectDomains));
+		checkVmPage(count($initialState->values['mcp_servers']) === 5, 'MCP initial state lost servers');
 	});
 
 	runVmPageTest('valid manifest is provided separately from mutable settings', static function (): void {

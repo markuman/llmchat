@@ -85,11 +85,12 @@ class PageController extends Controller {
 		$skills = $this->skills->index($userId);
 		$this->initialState->provideInitialState('skills', $skills);
 
-		// Issue #11: without tokens — jsonSerialize() never has them. The
-		// browser only needs to know which servers exist to ask the proxy.
+		// Server-mode tokens stay on the server. Only a direct client+bearer
+		// connection gets its own token back for requests from this browser.
+		$mcpServers = $this->mcp->findAll($userId);
 		$this->initialState->provideInitialState(
 			'mcp_servers',
-			array_map(static fn ($s) => $s->jsonSerialize(), $this->mcp->findAll($userId))
+			array_map(fn ($s) => $this->mcp->serializeForBrowser($s), $mcpServers)
 		);
 
 		// 3.0.0: name, path and the recap/compact settings — the user's own,
@@ -130,6 +131,7 @@ class PageController extends Controller {
 		$response->setContentSecurityPolicy(
 			$this->buildCsp(
 				$connections,
+				$mcpServers,
 				(string)$settings['searxng_url'],
 				array_keys($skillDomains),
 				($settings['vm_enabled'] ?? false) && ($settings['vm_network'] ?? 'off') === 'wisp'
@@ -154,7 +156,8 @@ class PageController extends Controller {
 	 * port, since `127.0.0.1` and `127.0.0.1:11434` are distinct sources.
 	 *
 	 * The SearXNG instance is in here for the same reason: the browser queries
-	 * it directly, so the server never sees the search terms.
+	 * it directly, so the server never sees the search terms. Direct MCP client
+	 * URLs are included too; proxy-mode MCP URLs are not browser destinations.
 	 *
 	 * So are the hosts a skill declares (issue #17), on the same principle and
 	 * with one extra restriction: https only. A connection may be plain http
@@ -167,10 +170,12 @@ class PageController extends Controller {
 	 * frontend reloads after a base_url change.
 	 *
 	 * @param \OCA\LlmChat\Db\Connection[] $connections
+	 * @param \OCA\LlmChat\Db\McpServer[] $mcpServers
 	 * @param list<string> $skillDomains bare hostnames declared by the skills
 	 */
 	private function buildCsp(
 		array $connections,
+		array $mcpServers,
 		string $searxngUrl,
 		array $skillDomains = [],
 		string $vmWispUrl = '',
@@ -182,6 +187,11 @@ class PageController extends Controller {
 		$csp->addAllowedWorkerSrcDomain('blob:');
 
 		$urls = array_map(static fn ($c) => $c->getBaseUrl(), $connections);
+		foreach ($mcpServers as $server) {
+			if ($server->getConnectionMode() === 'client') {
+				$urls[] = $server->getUrl();
+			}
+		}
 		if ($searxngUrl !== '') {
 			$urls[] = $searxngUrl;
 		}

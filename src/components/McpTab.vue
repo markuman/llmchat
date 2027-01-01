@@ -1,9 +1,9 @@
 <template>
 	<!--
 		Issue #11. External MCP servers only — Nextcloud itself is covered by
-		the built-in tools and stays that way. Every request goes through this
-		Nextcloud (the servers send no CORS headers), which is also why no
-		token ever comes back to this page.
+		the built-in tools and stays that way. Server mode uses the Nextcloud
+		proxy; client mode connects directly and therefore needs CORS. Only the
+		latter returns its bearer token to this page.
 	-->
 	<div class="tab">
 		<div class="tab__list">
@@ -21,7 +21,7 @@
 				<span class="row__badge" :class="`row__badge--${badge(server).tone}`">{{ badge(server).label }}</span>
 
 				<NcButton
-					v-if="server.auth_type === 'oauth'"
+					v-if="server.auth_type === 'oauth' && server.connection_mode !== 'client'"
 					:disabled="busyId === server.id"
 					@click="connect(server)">
 					{{ server.has_token ? t('llmchat', 'Reconnect') : t('llmchat', 'Connect') }}
@@ -39,7 +39,9 @@
 						</template>
 						{{ t('llmchat', 'Edit') }}
 					</NcActionButton>
-					<NcActionButton v-if="server.auth_type === 'oauth' && server.has_token" @click="disconnect(server)">
+					<NcActionButton
+						v-if="server.auth_type === 'oauth' && server.connection_mode !== 'client' && server.has_token"
+						@click="disconnect(server)">
 						<template #icon>
 							<LinkOff :size="20" />
 						</template>
@@ -80,6 +82,18 @@
 				:label="t('llmchat', 'Name')"
 				placeholder="maps" />
 
+			<NcSelect
+				v-model="connectionOption"
+				:inputLabel="t('llmchat', 'Connection')"
+				:options="connectionOptions"
+				:clearable="false"
+				label="label" />
+			<p class="form__hint">
+				{{ form.connection_mode === 'client'
+					? t('llmchat', 'Your browser connects directly. localhost means this computer; the MCP server must allow this Nextcloud origin via CORS. OAuth is not available in this mode.')
+					: t('llmchat', 'Nextcloud connects to the MCP server. OAuth is available and tokens stay on the server.') }}
+			</p>
+
 			<NcTextField
 				v-model="form.url"
 				:label="t('llmchat', 'URL')"
@@ -89,7 +103,7 @@
 			<NcSelect
 				v-model="authOption"
 				:inputLabel="t('llmchat', 'Authentication')"
-				:options="authOptions"
+				:options="availableAuthOptions"
 				:clearable="false"
 				label="label" />
 
@@ -100,11 +114,13 @@
 					:label="t('llmchat', 'Token')"
 					:placeholder="form.has_token ? t('llmchat', 'unchanged') : t('llmchat', 'personal access token')" />
 				<p class="form__hint">
-					{{ t('llmchat', 'Sent as an "Authorization: Bearer" header. Stored encrypted and never sent back to the browser.') }}
+					{{ form.connection_mode === 'client'
+						? t('llmchat', 'Sent as an "Authorization: Bearer" header directly from this browser. It is stored encrypted on Nextcloud, but delivered back to your browser for this connection.')
+						: t('llmchat', 'Sent as an "Authorization: Bearer" header by Nextcloud. Stored encrypted and never sent back to the browser.') }}
 				</p>
 			</template>
 
-			<template v-if="form.auth_type === 'oauth'">
+			<template v-if="form.auth_type === 'oauth' && form.connection_mode === 'server'">
 				<p class="form__hint">
 					{{ t('llmchat', 'Save, then press Connect: a window opens where you sign in with the provider. Most servers register this app on their own; if yours does not, register it there and enter the client id below.') }}
 				</p>
@@ -128,7 +144,9 @@
 			</NcCheckboxRadioSwitch>
 
 			<p class="form__hint">
-				{{ t('llmchat', 'Tool arguments are sent to this server through your Nextcloud, and its answers go to the model. Calls follow the tool approval setting of the profile.') }}
+				{{ form.connection_mode === 'client'
+					? t('llmchat', 'Tool arguments go directly from this browser to the MCP server, and its answers go to the model. Calls follow the tool approval setting of the profile. After changing the URL or connection mode, reload the page if asked.')
+					: t('llmchat', 'Tool arguments are sent to this server through your Nextcloud, and its answers go to the model. Calls follow the tool approval setting of the profile.') }}
 			</p>
 
 			<div class="form__actions">
@@ -165,6 +183,7 @@ function emptyForm() {
 		id: null,
 		name: '',
 		url: '',
+		connection_mode: 'server',
 		auth_type: 'none',
 		enabled: true,
 		token: '',
@@ -202,6 +221,11 @@ export default {
 			saving: false,
 			busyId: null,
 			testResult: null,
+			connectionOptions: [
+				{ id: 'server', label: this.t('llmchat', 'Nextcloud server (proxy)') },
+				{ id: 'client', label: this.t('llmchat', 'This browser (direct)') },
+			],
+
 			authOptions: [
 				{ id: 'none', label: this.t('llmchat', 'None') },
 				{ id: 'bearer', label: this.t('llmchat', 'Token (PAT)') },
@@ -211,9 +235,26 @@ export default {
 	},
 
 	computed: {
+		connectionOption: {
+			get() {
+				return this.connectionOptions.find((o) => o.id === this.form.connection_mode)
+			},
+
+			set(option) {
+				this.form.connection_mode = option?.id ?? 'server'
+				if (this.form.connection_mode === 'client' && this.form.auth_type === 'oauth') {
+					this.form.auth_type = 'none'
+				}
+			},
+		},
+
+		availableAuthOptions() {
+			return this.authOptions.filter((option) => this.form.connection_mode === 'server' || option.id !== 'oauth')
+		},
+
 		authOption: {
 			get() {
-				return this.authOptions.find((o) => o.id === this.form.auth_type)
+				return this.availableAuthOptions.find((o) => o.id === this.form.auth_type)
 			},
 
 			set(option) {
@@ -250,6 +291,16 @@ export default {
 	},
 
 	methods: {
+		authError(server) {
+			if (server.connection_mode === 'client') {
+				return server.auth_type === 'bearer'
+					? this.t('llmchat', '{name} needs a valid bearer token. Check or replace it in the settings.', { name: server.name })
+					: this.t('llmchat', '{name} requires authentication. Choose Token or switch to the Nextcloud server connection.', { name: server.name })
+			}
+
+			return this.t('llmchat', '{name} needs you to sign in first.', { name: server.name })
+		},
+
 		badge(server) {
 			if (!server.enabled) {
 				return { label: this.t('llmchat', 'off'), tone: 'muted' }
@@ -287,8 +338,8 @@ export default {
 		},
 
 		edit(server) {
-			// secrets never come back, so their fields start empty and an
-			// empty value means "leave it alone"
+			// secret fields start empty and an empty value means "leave it alone";
+			// the saved server object retains a direct connection's token for tests
 			this.form = {
 				...emptyForm(),
 				...server,
@@ -310,6 +361,7 @@ export default {
 				const payload = {
 					name: this.form.name.trim(),
 					url: this.form.url.trim(),
+					connection_mode: this.form.connection_mode,
 					auth_type: this.form.auth_type,
 					enabled: this.form.enabled,
 				}
@@ -398,7 +450,7 @@ export default {
 				this.testResult = {
 					ok: false,
 					message: error instanceof McpAuthRequired
-						? this.t('llmchat', '{name} needs you to sign in first.', { name: server.name })
+						? this.authError(server)
 						: error.message,
 				}
 			} finally {

@@ -1,10 +1,10 @@
 /**
  * MCP client (issue #11) — just enough of the protocol for tools.
  *
- * Every message goes through this app's proxy (`/api/v1/mcp/{id}/rpc`):
- * MCP servers send no CORS headers, and the tokens never leave the server.
- * The proxy speaks Streamable HTTP to the server; what reaches this file is
- * always one JSON-RPC answer.
+ * Server mode goes through this app's proxy (`/api/v1/mcp/{id}/rpc`), so MCP
+ * servers need no CORS headers and their tokens never leave the server. Client
+ * mode speaks Streamable HTTP directly and supports only none/bearer auth.
+ * Both transports normalize answers to the same JSON-RPC envelope.
  *
  * Three methods and one notification, nothing else: `initialize`,
  * `notifications/initialized`, `tools/list` and `tools/call`. No resources,
@@ -12,14 +12,15 @@
  * shorter than the import.
  *
  * The session (Mcp-Session-Id) and the tool list are kept per page load:
- * every chat turn needs the definitions, and a round trip through the proxy
- * per server per message would be the kind of latency nobody asked for.
+ * every chat turn needs the definitions, and a round trip per server per
+ * message would be the kind of latency nobody asked for.
  */
 
 import axios from '@nextcloud/axios'
 import { generateUrl } from '@nextcloud/router'
 
 export const PROTOCOL_VERSION = '2025-06-18'
+const SUPPORTED_PROTOCOL_VERSIONS = [PROTOCOL_VERSION, '2025-03-26']
 
 /** Where the OAuth popup reports back, see src/oauthcallback.js. */
 export const MCP_OAUTH_CHANNEL = 'llmchat-mcp-oauth'
@@ -41,11 +42,13 @@ const MAX_INSTRUCTIONS_CHARS = 2000
 const MAX_RESULT_CHARS = 32000
 /** OpenAI's limit on function names. */
 const MAX_FUNCTION_NAME = 64
+/** Direct responses are capped while reading, including open SSE streams. */
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
 /**
- * Thrown when a server wants a sign-in the proxy does not have. Its own
- * class so the chat can say "go to the settings" instead of letting the
- * model retry the same call.
+ * Thrown when a server needs credentials the current transport does not have.
+ * Its own class so the chat can say "go to the settings" instead of letting
+ * the model retry the same call.
  */
 export class McpAuthRequired extends Error {
 	constructor(server, message) {
@@ -55,7 +58,7 @@ export class McpAuthRequired extends Error {
 	}
 }
 
-/** serverId → Promise<{sessionId, instructions}> */
+/** serverId → Promise<{sessionId, protocolVersion, instructions}> */
 const sessions = new Map()
 /** serverId → {key, promise}, where key changes whenever the server was edited */
 const catalogues = new Map()
@@ -69,6 +72,401 @@ function rpcUrl(serverId) {
 }
 
 /**
+ * Headers for a direct browser request. In particular, do not pass the server
+ * object itself to fetch: only client+bearer may read its plaintext token.
+ *
+ * @param {object} server server from the config store
+ * @param {object} message JSON-RPC message
+ * @param {string|null} sessionId Mcp-Session-Id, once there is one
+ * @param {string} protocolVersion negotiated MCP protocol version
+ * @return {object} fetch headers
+ */
+function directHeaders(server, message, sessionId, protocolVersion) {
+	if (server.auth_type === 'oauth') {
+		throw new Error(`${server.name}: oauth is not supported in direct browser mode`)
+	}
+	if (server.auth_type !== 'none' && server.auth_type !== 'bearer') {
+		throw new Error(`${server.name}: direct browser mode requires auth_type none or bearer`)
+	}
+
+	const headers = {
+		'Content-Type': 'application/json',
+		Accept: 'application/json, text/event-stream',
+	}
+	if (message?.method !== 'initialize') {
+		headers['MCP-Protocol-Version'] = protocolVersion
+	}
+	if (sessionId !== null && sessionId !== undefined && sessionId !== '') {
+		headers['Mcp-Session-Id'] = sessionId
+	}
+	if (server.auth_type === 'bearer') {
+		const token = typeof server.token === 'string' ? server.token : ''
+		if (token.trim() === '') {
+			throw new McpAuthRequired(server, `${server.name} needs a bearer token for direct browser mode`)
+		}
+		headers.Authorization = `Bearer ${token}`
+	}
+
+	return headers
+}
+
+/**
+ * JSON-RPC ids are strings or numbers; a server may stringify a numeric id.
+ *
+ * @param {string|number} left first id
+ * @param {string|number} right second id
+ * @return {boolean} whether both identify the same request
+ */
+function sameId(left, right) {
+	return left === right || String(left) === String(right)
+}
+
+/**
+ * Take our answer out of a JSON object or a batch, ignoring unrelated ids and
+ * server-to-client requests (which have a method instead of result/error).
+ *
+ * @param {object|Array} payload decoded JSON-RPC payload
+ * @param {string|number|null} requestId id we sent, or null for a notification
+ * @return {object|Array|null} matching answer
+ */
+function matchingAnswer(payload, requestId) {
+	if (requestId === null) {
+		return payload
+	}
+
+	const entries = Array.isArray(payload) ? payload : [payload]
+	return entries.find((entry) => entry && typeof entry === 'object' && !Array.isArray(entry)
+		&& Object.hasOwn(entry, 'id')
+		&& (Object.hasOwn(entry, 'result') || Object.hasOwn(entry, 'error'))
+		&& sameId(entry.id, requestId)) ?? null
+}
+
+/**
+ * Best-effort body cancellation must not hide an already valid answer.
+ *
+ * @param {object|null} cancellable response body or stream reader
+ */
+function cancelQuietly(cancellable) {
+	if (!cancellable) {
+		return
+	}
+	try {
+		Promise.resolve(cancellable.cancel()).catch(() => {})
+	} catch {
+		// the peer may already have closed the body
+	}
+}
+
+/**
+ * Read a JSON body without allowing an endless or oversized response.
+ *
+ * @param {Response} response fetch response
+ * @return {Promise<string>} decoded body
+ */
+async function readJsonBody(response) {
+	if (!response.body) {
+		return ''
+	}
+
+	const reader = response.body.getReader()
+	const decoder = new TextDecoder()
+	let total = 0
+	let raw = ''
+	try {
+		while (true) {
+			const { done, value } = await reader.read()
+			if (done) {
+				raw += decoder.decode()
+				return raw
+			}
+			total += value.byteLength
+			if (total > MAX_RESPONSE_BYTES) {
+				throw new Error('the MCP server answer is too large')
+			}
+			raw += decoder.decode(value, { stream: true })
+		}
+	} catch (error) {
+		cancelQuietly(reader)
+		throw error
+	} finally {
+		reader.releaseLock()
+	}
+}
+
+/**
+ * Read SSE incrementally and stop at the answer with our request id. Line
+ * parsing keeps chunk boundaries, CRLF, multiline data and final events intact.
+ *
+ * @param {Response} response fetch response
+ * @param {string|number|null} requestId id we sent, or null for a notification
+ * @return {Promise<object|null>} matching JSON-RPC answer
+ */
+async function readSse(response, requestId) {
+	if (!response.body) {
+		return null
+	}
+
+	const reader = response.body.getReader()
+	const decoder = new TextDecoder()
+	let buffer = ''
+	let data = []
+	let total = 0
+
+	const takeEvent = () => {
+		if (data.length === 0) {
+			return undefined
+		}
+		const raw = data.join('\n')
+		data = []
+		if (raw.trim() === '') {
+			return undefined
+		}
+		try {
+			return JSON.parse(raw)
+		} catch {
+			return undefined
+		}
+	}
+	const addDataLine = (line) => {
+		if (line === 'data') {
+			data.push('')
+		} else if (line.startsWith('data:')) {
+			const value = line.slice(5)
+			data.push(value.startsWith(' ') ? value.slice(1) : value)
+		}
+	}
+	const nextPayload = (final = false) => {
+		while (true) {
+			const match = /[\r\n]/.exec(buffer)
+			if (!match) {
+				if (!final) {
+					return undefined
+				}
+				if (buffer === '') {
+					return takeEvent()
+				}
+				const line = buffer
+				buffer = ''
+				addDataLine(line)
+				continue
+			}
+
+			let end = match.index + 1
+			if (buffer[match.index] === '\r') {
+				// A trailing CR may be half of a CRLF split across two chunks.
+				if (end === buffer.length && !final) {
+					return undefined
+				}
+				if (buffer[end] === '\n') {
+					end++
+				}
+			}
+			const line = buffer.slice(0, match.index)
+			buffer = buffer.slice(end)
+			if (line === '') {
+				const payload = takeEvent()
+				if (payload !== undefined) {
+					return payload
+				}
+			} else {
+				addDataLine(line)
+			}
+		}
+	}
+	const answerFor = (payload) => requestId === null ? null : matchingAnswer(payload, requestId)
+
+	try {
+		while (true) {
+			let payload
+			while ((payload = nextPayload()) !== undefined) {
+				const answer = answerFor(payload)
+				if (answer) {
+					cancelQuietly(reader)
+					return answer
+				}
+			}
+
+			const { done, value } = await reader.read()
+			if (done) {
+				buffer += decoder.decode()
+				while ((payload = nextPayload(true)) !== undefined) {
+					const answer = answerFor(payload)
+					if (answer) {
+						cancelQuietly(reader)
+						return answer
+					}
+				}
+				return null
+			}
+
+			total += value.byteLength
+			if (total > MAX_RESPONSE_BYTES) {
+				throw new Error('the MCP server answer is too large')
+			}
+			buffer += decoder.decode(value, { stream: true })
+		}
+	} catch (error) {
+		cancelQuietly(reader)
+		throw error
+	} finally {
+		reader.releaseLock()
+	}
+}
+
+/**
+ * Decode one direct response body into a JSON-RPC answer.
+ *
+ * @param {Response} response fetch response
+ * @param {object} message JSON-RPC message we sent
+ * @return {Promise<object|Array|null>} answer, or null for an empty notification
+ */
+async function readDirectMessage(response, message) {
+	const requestId = message?.id ?? null
+	const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
+	let answer
+	if (contentType.startsWith('text/event-stream')) {
+		answer = await readSse(response, requestId)
+	} else {
+		const raw = await readJsonBody(response)
+		if (raw.trim() === '') {
+			answer = null
+		} else {
+			let payload
+			try {
+				payload = JSON.parse(raw)
+			} catch (error) {
+				throw new Error('the MCP server did not answer with JSON', { cause: error })
+			}
+			if (!payload || typeof payload !== 'object') {
+				throw new Error('the MCP server did not answer with JSON')
+			}
+			answer = matchingAnswer(payload, requestId)
+		}
+	}
+
+	if (answer === null && requestId !== null) {
+		throw new Error('the MCP server closed the connection without answering')
+	}
+	return answer
+}
+
+/**
+ * One direct Streamable HTTP request, normalized to the proxy's envelope.
+ *
+ * @param {object} server server from the config store
+ * @param {object} message JSON-RPC message
+ * @param {string|null} sessionId current session
+ * @param {AbortSignal} signal combined abort/timeout signal
+ * @param {string} protocolVersion negotiated MCP protocol version
+ * @return {Promise<object>} normalized envelope
+ */
+async function performDirect(server, message, sessionId, signal, protocolVersion) {
+	const headers = directHeaders(server, message, sessionId, protocolVersion)
+	let response
+	try {
+		response = await fetch(server.url, {
+			method: 'POST',
+			headers,
+			body: JSON.stringify(message),
+			credentials: 'omit',
+			signal,
+		})
+	} catch (error) {
+		if (error?.name === 'AbortError' || error?.name === 'TimeoutError') {
+			throw error
+		}
+		throw new Error(`${server.name} could not be reached from this browser. Check the URL, CORS/origin headers, mixed content and private-network rules.`, { cause: error })
+	}
+	const newSession = response.headers.get('Mcp-Session-Id') || sessionId || null
+
+	if (response.status === 401) {
+		cancelQuietly(response.body)
+		const authMessage = server.auth_type === 'bearer'
+			? `the server rejected the token for "${server.name}"`
+			: `"${server.name}" requires authentication`
+		return { ok: false, reason: 'auth_required', message: authMessage, session_id: newSession }
+	}
+	if (response.status === 404 && sessionId !== null && sessionId !== undefined) {
+		cancelQuietly(response.body)
+		return { ok: false, reason: 'session_expired', message: null, session_id: newSession }
+	}
+	if (response.status === 202 || response.status === 204) {
+		cancelQuietly(response.body)
+		if ((message?.id ?? null) !== null) {
+			throw new Error('the MCP server accepted the request without answering')
+		}
+		return { ok: true, message: null, session_id: newSession }
+	}
+	if (response.status >= 400) {
+		cancelQuietly(response.body)
+		throw new Error(`the MCP server answered with HTTP ${response.status}`)
+	}
+
+	return {
+		ok: true,
+		message: await readDirectMessage(response, message),
+		session_id: newSession,
+	}
+}
+
+/**
+ * Direct transport with the same abort and timeout errors as the proxy path.
+ *
+ * @param {object} server server from the config store
+ * @param {object} message JSON-RPC message
+ * @param {string|null} sessionId current session
+ * @param {object} options options
+ * @param {AbortSignal} [options.signal] abort signal
+ * @param {number} options.timeout milliseconds
+ * @param {string} options.protocolVersion negotiated MCP protocol version
+ * @return {Promise<object>} normalized envelope
+ */
+async function postDirect(server, message, sessionId, { signal, timeout, protocolVersion }) {
+	if (signal?.aborted) {
+		throw new DOMException('aborted', 'AbortError')
+	}
+
+	const controller = new AbortController()
+	const timeoutMessage = `${server.name} did not answer within ${Math.round(timeout / 1000)} seconds`
+	let timedOut = false
+	let rejectCancellation
+	const cancellation = new Promise((resolve, reject) => {
+		rejectCancellation = reject
+	})
+	const onAbort = () => {
+		controller.abort()
+		rejectCancellation(new DOMException('aborted', 'AbortError'))
+	}
+	signal?.addEventListener('abort', onAbort, { once: true })
+	const timer = setTimeout(() => {
+		timedOut = true
+		controller.abort()
+		rejectCancellation(new Error(timeoutMessage))
+	}, timeout)
+
+	try {
+		return await Promise.race([
+			performDirect(server, message, sessionId, controller.signal, protocolVersion),
+			cancellation,
+		])
+	} catch (error) {
+		if (timedOut) {
+			throw new Error(timeoutMessage, { cause: error })
+		}
+		if (signal?.aborted || error?.name === 'AbortError') {
+			throw new DOMException('aborted', 'AbortError')
+		}
+		if (error instanceof McpAuthRequired) {
+			throw error
+		}
+		throw new Error(error?.message ?? 'MCP request failed', { cause: error })
+	} finally {
+		clearTimeout(timer)
+		signal?.removeEventListener('abort', onAbort)
+	}
+}
+
+/**
  * One message through the proxy. The payload travels as a string, so that
  * `{}` in the arguments is still `{}` when it arrives at the server.
  *
@@ -78,9 +476,20 @@ function rpcUrl(serverId) {
  * @param {object} options options
  * @param {AbortSignal} [options.signal] abort signal
  * @param {number} options.timeout milliseconds
+ * @param {string} [options.protocolVersion] negotiated version for direct mode
  * @return {Promise<object>} the proxy's envelope
  */
-async function post(server, message, sessionId, { signal, timeout }) {
+async function post(server, message, sessionId, { signal, timeout, protocolVersion = PROTOCOL_VERSION }) {
+	const mode = server.connection_mode === undefined || server.connection_mode === ''
+		? 'server'
+		: server.connection_mode
+	if (mode === 'client') {
+		return postDirect(server, message, sessionId, { signal, timeout, protocolVersion })
+	}
+	if (mode !== 'server') {
+		throw new Error(`${server.name}: unsupported MCP connection mode`)
+	}
+
 	try {
 		const { data } = await axios.post(
 			rpcUrl(server.id),
@@ -131,6 +540,14 @@ async function initialize(server, { signal }) {
 	}
 
 	const sessionId = envelope.session_id ?? null
+	let protocolVersion = PROTOCOL_VERSION
+	const negotiated = answer?.result?.protocolVersion
+	if (server.connection_mode === 'client' && negotiated !== undefined) {
+		if (typeof negotiated !== 'string' || !SUPPORTED_PROTOCOL_VERSIONS.includes(negotiated)) {
+			throw new Error(`${server.name}: unsupported MCP protocol version ${String(negotiated)}`)
+		}
+		protocolVersion = negotiated
+	}
 
 	// Some servers refuse every request until they have seen this. The
 	// answer is a bare 202, and a server that does not care about it
@@ -139,6 +556,7 @@ async function initialize(server, { signal }) {
 		await post(server, { jsonrpc: '2.0', method: 'notifications/initialized' }, sessionId, {
 			signal,
 			timeout: LIST_TIMEOUT_MS,
+			protocolVersion,
 		})
 	} catch (error) {
 		if (error.name === 'AbortError') {
@@ -148,6 +566,7 @@ async function initialize(server, { signal }) {
 
 	return {
 		sessionId,
+		protocolVersion,
 		instructions: String(answer?.result?.instructions ?? '').trim().slice(0, MAX_INSTRUCTIONS_CHARS),
 	}
 }
@@ -175,8 +594,11 @@ function session(server, options) {
  */
 async function request(server, method, params, options) {
 	for (let attempt = 0; attempt < 2; attempt++) {
-		const { sessionId } = await session(server, options)
-		const envelope = await post(server, { jsonrpc: '2.0', id: nextId++, method, params }, sessionId, options)
+		const { sessionId, protocolVersion } = await session(server, options)
+		const envelope = await post(server, { jsonrpc: '2.0', id: nextId++, method, params }, sessionId, {
+			...options,
+			protocolVersion,
+		})
 
 		if (envelope?.reason === 'session_expired') {
 			sessions.delete(server.id)
@@ -313,13 +735,14 @@ async function fetchCatalogue(server, options) {
  * @return {Promise<{tools: Array, instructions: string}>} the catalogue
  */
 export function listTools(server, { signal, fresh = false } = {}) {
-	const key = `${server.url}|${server.auth_type}|${server.updated_at}`
+	const mode = server.connection_mode ?? 'server'
+	const key = `${server.url}|${server.auth_type}|${mode}|${server.updated_at}`
 	const cached = catalogues.get(server.id)
 	if (!fresh && cached?.key === key) {
 		return cached.promise
 	}
 
-	if (fresh) {
+	if (fresh || cached) {
 		sessions.delete(server.id)
 	}
 
@@ -484,9 +907,15 @@ export function invalidate(serverId = null) {
 	if (serverId === null) {
 		sessions.clear()
 		catalogues.clear()
+		registry.clear()
 		return
 	}
 
 	sessions.delete(serverId)
 	catalogues.delete(serverId)
+	for (const [name, entry] of registry) {
+		if (entry.server.id === serverId) {
+			registry.delete(name)
+		}
+	}
 }

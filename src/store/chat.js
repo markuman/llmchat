@@ -1262,8 +1262,11 @@ export const useChatStore = defineStore('chat', {
 			})
 
 			failures.forEach(({ server, message, authRequired }) => {
+				const authProblem = server.connection_mode === 'client'
+					? (server.auth_type === 'bearer' ? 'a valid bearer token is required' : 'the server requires authentication')
+					: 'sign-in required'
 				note(`mcp_${server.slug}`, authRequired
-					? `${server.name}: sign-in required — its tools are not offered`
+					? `${server.name}: ${authProblem} — its tools are not offered`
 					: `${server.name}: ${message} — its tools are not offered`)
 			})
 			if (failures.some((f) => f.authRequired)) {
@@ -1559,7 +1562,13 @@ export const useChatStore = defineStore('chat', {
 					if (outcome.authRequired) {
 						const lost = outcome.authRequired
 						definitions = definitions.filter((d) => mcp.describeFunction(d.function.name)?.server.id !== lost.id)
-						showWarning(t('llmchat', 'The MCP server "{name}" needs you to sign in again — Settings → MCP servers.', { name: lost.name }))
+						let warning = t('llmchat', 'The MCP server "{name}" needs you to sign in again — Settings → MCP servers.', { name: lost.name })
+						if (lost.connection_mode === 'client') {
+							warning = lost.auth_type === 'bearer'
+								? t('llmchat', 'The MCP server "{name}" needs a valid bearer token — Settings → MCP servers.', { name: lost.name })
+								: t('llmchat', 'The MCP server "{name}" requires authentication — Settings → MCP servers.', { name: lost.name })
+						}
+						showWarning(warning)
 						config.reloadMcpServers().catch(() => {})
 					}
 

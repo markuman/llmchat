@@ -143,7 +143,7 @@ check-native: node_modules ## verify the native rollup/esbuild binaries match th
 
 test: lint ## eslint + php -l + php-cs-fixer + js/php/native VM tests
 	$(RUN_NODE) npm test
-	$(RUN_PHP) sh -ec 'for test in tests/ArchiveServiceTest.php tests/Vm*Test.php; do php "$$test"; done'
+	$(RUN_PHP) sh -ec 'for test in tests/ArchiveServiceTest.php tests/McpConnectionModeTest.php tests/Vm*Test.php; do php "$$test"; done'
 	@mkdir -p "$(CACHE_DIR)/tmp"
 	TMPDIR="$(CACHE_DIR)/tmp" tools/vm/test.sh
 

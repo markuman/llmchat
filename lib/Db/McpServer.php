@@ -19,6 +19,8 @@ use OCP\AppFramework\Db\Entity;
  * @method void setSlug(string $slug)
  * @method string getUrl()
  * @method void setUrl(string $url)
+ * @method string getConnectionMode()
+ * @method void setConnectionMode(string $connectionMode)
  * @method string getAuthType()
  * @method void setAuthType(string $authType)
  * @method bool getEnabled()
@@ -49,6 +51,8 @@ class McpServer extends Entity implements \JsonSerializable {
 	protected string $name = '';
 	protected string $slug = '';
 	protected string $url = '';
+	/** server | client */
+	protected string $connectionMode = 'server';
 	/** none | bearer | oauth */
 	protected string $authType = 'none';
 	protected bool $enabled = true;
@@ -74,6 +78,7 @@ class McpServer extends Entity implements \JsonSerializable {
 		$this->addType('name', 'string');
 		$this->addType('slug', 'string');
 		$this->addType('url', 'string');
+		$this->addType('connectionMode', 'string');
 		$this->addType('authType', 'string');
 		$this->addType('enabled', 'boolean');
 		$this->addType('clientId', 'string');
@@ -121,10 +126,9 @@ class McpServer extends Entity implements \JsonSerializable {
 	}
 
 	/**
-	 * Never a token, never the client secret, never the pending verifier —
-	 * issue #11: the browser has no use for any of them, since every MCP
-	 * request goes through the proxy. `has_token` and `auth_state` are all
-	 * the settings need.
+	 * Never a token, never the client secret, never the pending verifier.
+	 * McpService::serializeForBrowser() adds a bearer token only for a direct
+	 * client connection, where the browser genuinely needs it.
 	 */
 	public function jsonSerialize(): array {
 		return [
@@ -132,6 +136,7 @@ class McpServer extends Entity implements \JsonSerializable {
 			'name' => $this->getName(),
 			'slug' => $this->getSlug(),
 			'url' => $this->getUrl(),
+			'connection_mode' => $this->getConnectionMode(),
 			'auth_type' => $this->getAuthType(),
 			'enabled' => $this->getEnabled(),
 			'client_id' => $this->getClientId(),

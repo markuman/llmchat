@@ -6,11 +6,25 @@ import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { test } from 'node:test'
 
-const harness = { settings: {}, updates: [] }
+const harness = { settings: {}, state: {}, updates: [], mcpServers: [] }
+const STATE = 'globalThis.__vmConfigHarness'
 const stubs = {
-	'@nextcloud/initial-state': 'export const loadState = (app, key, fallback) => key === \'settings\' ? globalThis.__vmConfigHarness.settings : fallback',
-	'../services/api.js': 'export const api = { updateSettings: async (patch) => { globalThis.__vmConfigHarness.updates.push(patch); return { ...globalThis.__vmConfigHarness.settings, ...patch } } }',
-	'../services/mcp.js': 'export const invalidate = () => {}',
+	'@nextcloud/initial-state': `export const loadState = (app, key, fallback) => key === 'settings' ? ${STATE}.settings : (${STATE}.state[key] ?? fallback)`,
+	'../services/api.js': `export const api = {
+		updateSettings: async (patch) => { ${STATE}.updates.push(patch); return { ...${STATE}.settings, ...patch } },
+		listMcpServers: async () => ${STATE}.mcpServers,
+		createMcpServer: async (payload) => {
+			const server = { id: 99, ...payload }
+			${STATE}.mcpServers = [...${STATE}.mcpServers, server]
+			return server
+		},
+		updateMcpServer: async (id, payload) => {
+			const server = { ...${STATE}.mcpServers.find((entry) => entry.id === id), ...payload }
+			${STATE}.mcpServers = ${STATE}.mcpServers.map((entry) => entry.id === id ? server : entry)
+			return server
+		},
+	}`,
+	'../services/mcp.js': 'export const invalidate = () => {}; export const MCP_OAUTH_CHANNEL = "test"',
 	'../services/vm.js': 'export const vmService = { configure: async () => {}, getState: () => ({ restart_required: false }) }',
 	'./vm.js': 'export const useVmStore = () => ({ patch: () => {} })',
 }
@@ -105,4 +119,55 @@ test('wisp needs only an endpoint; legacy rules are ignored and unknown modes fa
 		assert.equal(normalizeSettings({ vm_network: network, vm_wisp_url: 'wss://wisp.invalid' }).vm_network, 'off')
 	}
 	assert.equal(normalizeSettings({ vm_network: 'wisp', vm_wisp_url: '' }).vm_network, 'off')
+})
+
+test('only initial direct MCP clients are part of the loaded page CSP', () => {
+	harness.settings = {}
+	harness.state = {
+		mcp_servers: [
+			{ id: 1, url: 'http://127.0.0.1:39280/mcp', connection_mode: 'client' },
+			{ id: 2, url: 'https://proxy.invalid/mcp', connection_mode: 'server' },
+		],
+	}
+	setActivePinia(createPinia())
+	const store = useConfigStore()
+
+	assert.deepEqual(store.cspBaseUrls, ['http://127.0.0.1:39280/mcp'])
+})
+
+test('creating a proxy MCP server needs no reload, a direct client does', async () => {
+	harness.settings = {}
+	harness.state = {}
+	harness.mcpServers = []
+	setActivePinia(createPinia())
+	const store = useConfigStore()
+
+	await store.createMcpServer({ name: 'proxy', url: 'https://proxy.invalid/mcp', connection_mode: 'server' })
+	assert.equal(store.reloadRequired, false)
+	await store.createMcpServer({ name: 'direct', url: 'http://127.0.0.1:39280/mcp', connection_mode: 'client' })
+	assert.equal(store.reloadRequired, true)
+})
+
+test('changing a direct MCP URL marks the loaded CSP as stale', async () => {
+	const existing = { id: 1, name: 'direct', url: 'http://127.0.0.1:39280/mcp', connection_mode: 'client' }
+	harness.settings = {}
+	harness.state = { mcp_servers: [existing] }
+	harness.mcpServers = [existing]
+	setActivePinia(createPinia())
+	const store = useConfigStore()
+
+	await store.updateMcpServer(1, { url: 'http://127.0.0.1:39281/mcp', connection_mode: 'client' })
+	assert.equal(store.reloadRequired, true)
+})
+
+test('a background reload discovers direct servers missing from the loaded CSP', async () => {
+	harness.settings = {}
+	harness.state = {}
+	harness.mcpServers = []
+	setActivePinia(createPinia())
+	const store = useConfigStore()
+	harness.mcpServers = [{ id: 2, url: 'http://127.0.0.1:39280/mcp', connection_mode: 'client' }]
+
+	await store.reloadMcpServers()
+	assert.equal(store.reloadRequired, true)
 })

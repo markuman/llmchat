@@ -150,8 +150,8 @@ export const useConfigStore = defineStore('config', {
 		 */
 		skills: safeState('skills', []),
 		/**
-		 * External MCP servers (issue #11). Never with a token — those stay
-		 * on the server, which proxies every MCP request anyway.
+		 * External MCP servers (issue #11). Server-mode tokens stay on the
+		 * server; only direct client+bearer connections include their token.
 		 */
 		mcpServers: safeState('mcp_servers', []),
 		/**
@@ -161,12 +161,14 @@ export const useConfigStore = defineStore('config', {
 		memoryProfiles: safeState('memory_profiles', []),
 		/**
 		 * Urls known to the CSP of the *currently loaded page* — connections,
-		 * the SearXNG instance and whatever hosts the skills declared, since
-		 * the browser talks to all of them directly. Anything added later
-		 * needs a reload before it can be reached (spec §7.1).
+		 * direct MCP clients, the SearXNG instance and skill hosts. Anything
+		 * added later needs a reload before the browser can reach it (spec §7.1).
 		 */
 		cspBaseUrls: [
 			...safeState('connections', []).map((c) => c.base_url),
+			...safeState('mcp_servers', [])
+				.filter((server) => server.connection_mode === 'client')
+				.map((server) => server.url),
 			safeState('settings', {}).searxng_url,
 			...safeState('skills', []).flatMap((s) => (s.domains ?? []).map((d) => `https://${d}`)),
 		].filter(Boolean),
@@ -422,10 +424,17 @@ export const useConfigStore = defineStore('config', {
 
 		async reloadMcpServers() {
 			this.mcpServers = await api.listMcpServers()
+			// another tab may have added a direct server since this page loaded
+			this.mcpServers
+				.filter((server) => server.connection_mode === 'client')
+				.forEach((server) => this.markCspStale(server.url))
 		},
 
 		async createMcpServer(payload) {
 			const server = await api.createMcpServer(payload)
+			if (server.connection_mode === 'client') {
+				this.markCspStale(server.url)
+			}
 			await this.reloadMcpServers()
 
 			return server
@@ -433,6 +442,9 @@ export const useConfigStore = defineStore('config', {
 
 		async updateMcpServer(id, payload) {
 			const server = await api.updateMcpServer(id, payload)
+			if (server.connection_mode === 'client') {
+				this.markCspStale(server.url)
+			}
 			// the tool list and the session may both be stale now
 			mcp.invalidate(id)
 			await this.reloadMcpServers()

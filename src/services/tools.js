@@ -788,13 +788,19 @@ async function executeMcp(name, args, options) {
 		}
 
 		if (error instanceof mcp.McpAuthRequired) {
+			const direct = error.server.connection_mode === 'client'
+			const directBearer = direct && error.server.auth_type === 'bearer'
+			const action = direct
+				? (directBearer ? 'check or replace its bearer token' : 'configure a bearer token or use the Nextcloud server connection')
+				: 'reconnect it'
+			const reason = direct ? (directBearer ? 'valid bearer token required' : 'authentication required') : 'sign-in required'
 			return {
 				content: JSON.stringify({
-					error: `the MCP server "${error.server.name}" needs the user to sign in again. `
+					error: `the MCP server "${error.server.name}" needs authentication again. `
 						+ 'Its tools are gone for the rest of this answer — do not try them again. '
-						+ 'Tell the user to reconnect it under Settings → MCP servers.',
+						+ `Tell the user to ${action} under Settings → MCP servers.`,
 				}),
-				summary: `${label} — sign-in required`,
+				summary: `${label} — ${reason}`,
 				authRequired: error.server,
 			}
 		}

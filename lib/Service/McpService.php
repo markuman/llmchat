@@ -27,13 +27,11 @@ use Psr\Log\LoggerInterface;
 /**
  * External MCP servers (issue #11): storage, OAuth, and the JSON-RPC proxy.
  *
- * Why a proxy at all, when everything else in this app goes out from the
- * browser: MCP servers, their `.well-known` documents and their token
- * endpoints almost never send CORS headers for a foreign origin. So the
- * browser speaks JSON-RPC to this class, and this class to the server — and
- * since the requests pass through here anyway, the tokens never leave. That
- * is the deliberate difference to the LLM keys, which have to be in the
- * browser because the LLM request is made there.
+ * Server mode is the default: MCP servers, their `.well-known` documents and
+ * their token endpoints almost never send CORS headers for a foreign origin,
+ * so the browser speaks JSON-RPC to this class and this class to the server.
+ * Their tokens never leave. Client mode instead lets the browser connect
+ * directly with none/bearer auth; only that mode returns its bearer token.
  *
  * What keeps this from becoming an open relay:
  *
@@ -50,6 +48,7 @@ use Psr\Log\LoggerInterface;
  */
 class McpService {
 	public const AUTH_TYPES = ['none', 'bearer', 'oauth'];
+	public const CONNECTION_MODES = ['server', 'client'];
 	public const MAX_SERVERS = 20;
 
 	/** what `initialize` offers; the server may answer with an older one */
@@ -96,6 +95,21 @@ class McpService {
 		return $this->mapper->findAllForUser($userId);
 	}
 
+	/**
+	 * Server-mode tokens stay on the server. A direct browser connection needs
+	 * its own bearer token, and only that combination ever gets it back.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function serializeForBrowser(McpServer $server): array {
+		$data = $server->jsonSerialize();
+		if ($server->getConnectionMode() === 'client' && $server->getAuthType() === 'bearer') {
+			$data['token'] = $this->decrypt($server->getAccessToken());
+		}
+
+		return $data;
+	}
+
 	public function find(int $id, string $userId): McpServer {
 		try {
 			return $this->mapper->findForUser($id, $userId);
@@ -111,13 +125,17 @@ class McpService {
 
 		$now = $this->now();
 		$name = $this->requireName((string)($data['name'] ?? ''));
+		$connectionMode = $this->normalizeConnectionMode((string)($data['connection_mode'] ?? 'server'));
+		$authType = $this->normalizeAuthType((string)($data['auth_type'] ?? 'none'));
+		$this->validateConnection($connectionMode, $authType);
 
 		$server = new McpServer();
 		$server->setUserId($userId);
 		$server->setName($name);
 		$server->setSlug($this->uniqueSlug($userId, $name));
-		$server->setUrl($this->normalizeUrl((string)($data['url'] ?? '')));
-		$server->setAuthType($this->normalizeAuthType((string)($data['auth_type'] ?? 'none')));
+		$server->setUrl($this->normalizeUrl((string)($data['url'] ?? ''), $connectionMode === 'server'));
+		$server->setConnectionMode($connectionMode);
+		$server->setAuthType($authType);
 		$server->setEnabled((bool)($data['enabled'] ?? true));
 		$server->setClientId($this->nullableClientId($data['client_id'] ?? null));
 		$server->setClientSecret($this->encrypt((string)($data['client_secret'] ?? '')));
@@ -131,16 +149,24 @@ class McpService {
 	}
 
 	/**
-	 * Absent keys leave a field alone, as with connections. The token and the
-	 * client secret are never sent back, so the client cannot echo them.
+	 * Absent keys leave a field alone, as with connections. Secret form fields
+	 * start empty, so an absent token or client secret cannot erase the old one.
 	 *
-	 * A new url, auth type or client id invalidates everything learned during
-	 * sign-in: a token is bound to one server (RFC 8707) and to one client,
-	 * so keeping it would only produce a confusing 401 later. The slug stays
-	 * as it is on a rename — it is an identifier, not a label.
+	 * A new url, connection mode, auth type or client id invalidates everything
+	 * learned during sign-in: a token is bound to one server (RFC 8707) and to
+	 * one client. A bearer PAT survives a transport change. The slug stays as
+	 * it is on a rename — it is an identifier, not a label.
 	 */
 	public function update(int $id, string $userId, array $data): McpServer {
 		$server = $this->find($id, $userId);
+		$connectionMode = array_key_exists('connection_mode', $data)
+			? $this->normalizeConnectionMode((string)$data['connection_mode'])
+			: ($server->getConnectionMode() ?: 'server');
+		$authType = array_key_exists('auth_type', $data)
+			? $this->normalizeAuthType((string)$data['auth_type'])
+			: $server->getAuthType();
+		$this->validateConnection($connectionMode, $authType);
+		$modeChanged = $connectionMode !== $server->getConnectionMode();
 
 		if (array_key_exists('name', $data)) {
 			$server->setName($this->requireName((string)$data['name']));
@@ -151,16 +177,22 @@ class McpService {
 
 		$urlChanged = false;
 		if (array_key_exists('url', $data)) {
-			$url = $this->normalizeUrl((string)$data['url']);
+			$url = $this->normalizeUrl((string)$data['url'], $connectionMode === 'server');
 			$urlChanged = $url !== $server->getUrl();
 			$server->setUrl($url);
+		} elseif ($modeChanged && $connectionMode === 'server') {
+			// a local url accepted for the browser must not become a server-side
+			// request just because the transport switch did not include the url
+			$this->normalizeUrl($server->getUrl(), true);
+		}
+		if (array_key_exists('connection_mode', $data)) {
+			$server->setConnectionMode($connectionMode);
 		}
 
 		$typeChanged = false;
 		if (array_key_exists('auth_type', $data)) {
-			$type = $this->normalizeAuthType((string)$data['auth_type']);
-			$typeChanged = $type !== $server->getAuthType();
-			$server->setAuthType($type);
+			$typeChanged = $authType !== $server->getAuthType();
+			$server->setAuthType($authType);
 		}
 
 		$clientChanged = false;
@@ -170,10 +202,8 @@ class McpService {
 			$clientChanged = $clientId !== $server->getClientId();
 		}
 
-		if ($urlChanged || $typeChanged || $clientChanged) {
-			// a PAT survives a moved url, it belongs to the account and not
-			// to one OAuth handshake
-			$this->resetOAuth($server, $typeChanged || $server->getAuthType() === 'oauth');
+		if ($urlChanged || $modeChanged || $typeChanged || $clientChanged) {
+			$this->resetOAuth($server, $typeChanged || $authType === 'oauth');
 		}
 		if ($clientChanged) {
 			$server->setClientId($clientId);
@@ -389,6 +419,9 @@ class McpService {
 		$server = $this->find($id, $userId);
 		if (!$server->getEnabled()) {
 			throw new BadRequestException('this MCP server is switched off');
+		}
+		if ($server->getConnectionMode() === 'client') {
+			throw new BadRequestException('this MCP server uses a direct browser connection');
 		}
 
 		[$method, $requestId] = $this->checkPayload($payload);
@@ -1269,18 +1302,47 @@ class McpService {
 		return $this->origin($a) === $this->origin($b);
 	}
 
-	private function normalizeUrl(string $url): string {
+	private function normalizeUrl(string $url, bool $serverSide = true): string {
 		$url = UrlHelper::normalizeBaseUrl($url);
 		if (strlen($url) > 1024) {
 			throw new BadRequestException('url is too long');
 		}
 
-		// fail at save time rather than on the first chat
-		return $this->guard->validate($url, false, 'this Nextcloud instance cannot be used as an MCP server here');
+		$parts = parse_url($url);
+		if (isset($parts['user']) || isset($parts['pass'])) {
+			throw new BadRequestException('urls with credentials are not allowed');
+		}
+
+		// Only the proxy makes a server-side request and needs the SSRF guard.
+		// In client mode localhost means the user's machine, not this Nextcloud.
+		if ($serverSide) {
+			// fail at save time rather than on the first chat
+			return $this->guard->validate($url, false, 'this Nextcloud instance cannot be used as an MCP server here');
+		}
+
+		return $url;
 	}
 
 	private function normalizeAuthType(string $type): string {
-		return in_array($type, self::AUTH_TYPES, true) ? $type : 'none';
+		if (!in_array($type, self::AUTH_TYPES, true)) {
+			throw new BadRequestException('invalid MCP authentication type');
+		}
+
+		return $type;
+	}
+
+	private function normalizeConnectionMode(string $mode): string {
+		if (!in_array($mode, self::CONNECTION_MODES, true)) {
+			throw new BadRequestException('invalid MCP connection mode');
+		}
+
+		return $mode;
+	}
+
+	private function validateConnection(string $mode, string $authType): void {
+		if ($mode === 'client' && $authType === 'oauth') {
+			throw new BadRequestException('OAuth is only available for server connections');
+		}
 	}
 
 	private function nullableClientId(mixed $value): ?string {
