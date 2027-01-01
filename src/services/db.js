@@ -280,6 +280,31 @@ export async function putMessageWithAttachments(message, attachments = []) {
 }
 
 /**
+ * Imports a complete chat in one transaction. A failed attachment write must
+ * not leave a partially imported conversation behind.
+ *
+ * @param {object} chat chat record
+ * @param {Array<object>} messages messages belonging to the chat
+ * @param {Array<object>} attachments binary attachment records
+ * @return {Promise<object>} the detached records that were stored
+ */
+export async function importChat(chat, messages, attachments) {
+	const plainChat = detach(chat)
+	const plainMessages = messages.map((message) => detach(message))
+	const plainAttachments = attachments.map((attachment) => detachAttachment(attachment))
+
+	await tx(['chats', 'messages', 'attachments'], 'readwrite', (t) => {
+		t.objectStore('chats').put(plainChat)
+		const messageStore = t.objectStore('messages')
+		plainMessages.forEach((message) => messageStore.put(message))
+		const attachmentStore = t.objectStore('attachments')
+		plainAttachments.forEach((attachment) => attachmentStore.put(attachment))
+	})
+
+	return { chat: plainChat, messages: plainMessages, attachments: plainAttachments }
+}
+
+/**
  * Merges `patch` into a stored message, in one transaction.
  *
  * For updates that arrive after the message was written and possibly after

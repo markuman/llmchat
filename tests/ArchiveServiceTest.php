@@ -588,14 +588,44 @@ namespace {
 		];
 	}
 
+	function archiveJson(string $attachmentPath, ?string $secondAttachmentPath = null): string {
+		$attachments = [[
+			'name' => 'photo',
+			'path' => $attachmentPath,
+			'kind' => 'image',
+			'mime' => 'image/webp',
+		]];
+		if ($secondAttachmentPath !== null) {
+			$attachments[] = [
+				'name' => 'second',
+				'path' => $secondAttachmentPath,
+				'kind' => 'image',
+				'mime' => 'image/png',
+			];
+		}
+		return json_encode([
+			'format' => 'llmchat',
+			'version' => 1,
+			'created_at' => '2026-01-02T03:04:05.000Z',
+			'messages' => [
+				[
+					'role' => 'user',
+					'content' => 'before ' . $attachmentPath,
+					'attachments' => $attachments,
+				],
+				['role' => 'assistant', 'content' => 'after ' . $attachmentPath],
+			],
+		], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+	}
+
 	/**
-	 * @return array{title?: mixed, markdown?: mixed, created_at?: mixed, slug?: mixed, attachment_count?: mixed, files?: mixed}
+	 * @return array{title?: mixed, content?: mixed, created_at?: mixed, slug?: mixed, attachment_count?: mixed, files?: mixed}
 	 */
 	function multipartArchiveData(string $uploadPath, string $name = '01.png'): array {
 		return [
 			'title' => 'ignored',
-			'markdown' => '![file](client.attachments/' . $name . ')',
-			'created_at' => '2026-01-02T03:04:05Z',
+			'content' => archiveJson('client.attachments/' . $name),
+			'created_at' => '2026-01-02T03:04:05.000Z',
 			'slug' => 'client',
 			'attachment_count' => 1,
 			'files' => [archiveUpload($uploadPath, $name)],
@@ -655,8 +685,8 @@ namespace {
 
 	function checkArchiveRollback(ArchiveServiceTestFolder $year, string $finalName): void {
 		checkArchive(archiveFile($year, 'keep.txt')->content === 'keep', 'preexisting keep.txt changed');
-		checkArchive(!$year->nodeExists($finalName), 'final markdown remains after rollback');
-		$sidecar = substr($finalName, 0, -3) . '.attachments';
+		checkArchive(!$year->nodeExists($finalName), 'final archive remains after rollback');
+		$sidecar = substr($finalName, 0, -strlen('.llmchat')) . '.attachments';
 		checkArchive(!$year->nodeExists($sidecar), 'sidecar remains after rollback');
 		checkArchive(count($year->getDirectoryListing()) === 1, 'unexpected nodes remain in year folder');
 	}
@@ -703,36 +733,77 @@ namespace {
 	$uploadPath = $tempDir . '/upload.bin';
 	file_put_contents($uploadPath, 'actual-image-bytes');
 
-	runArchiveTest('legacy JSON accepts missing, null and zero attachment_count', static function (): void {
+	runArchiveTest('plain JSON accepts missing, null and zero attachment_count', static function (): void {
 		foreach (['missing' => null, 'null' => null, 'zero' => 0] as $case => $count) {
 			[$root, $mime, $validator, $service] = archiveServiceFixture();
+			$content = '{"format":"llmchat","version":1,"created_at":"2026-01-02T03:04:05.000Z","messages":[{"role":"user","content":"question"},{"role":"assistant","content":"answer"}]}';
 			$data = [
 				'title' => 'Hello World',
-				'markdown' => "question\n\nanswer\n",
-				'created_at' => '2026-01-02T03:04:05Z',
+				'content' => $content,
+				'created_at' => '2026-01-02T03:04:05.000Z',
 			];
 			if ($case !== 'missing') {
 				$data['attachment_count'] = $count;
 			}
 
 			$result = $service->store('u', $data);
-			checkArchive($result['name'] === '2026-01-02-hello-world.md', "$case: historical filename changed");
+			checkArchive($result['name'] === '2026-01-02-hello-world.llmchat', "$case: historical filename changed");
 			$archive = archiveFolder($root->userFolder, 'LLM Chats');
 			$year = archiveFolder($archive, '2026');
-			checkArchive(archiveFile($year, $result['name'])->content === "question\n\nanswer\n", "$case: markdown changed");
+			checkArchive(archiveFile($year, $result['name'])->content === $content . "\n", "$case: archive changed");
 			checkArchive(count($year->getDirectoryListing()) === 1, "$case: unexpected sidecar");
 			checkArchive(ArchiveServiceTestRandom::$calls === 0, "$case: random suffix used");
 			checkArchive(in_array($result['name'], $validator->validated, true), "$case: validator not called");
 		}
 	});
 
-	runArchiveTest('multipart layout, staged move, link rewrite and MIME extension correction', static function () use ($uploadPath): void {
+	runArchiveTest('invalid archive JSON is rejected before writes', static function (): void {
+		[$root, $mime, $validator, $service] = archiveServiceFixture();
+		$data = [
+			'title' => 'Hello World',
+			'content' => '{not json',
+			'created_at' => '2026-01-02T03:04:05.000Z',
+		];
+		expectArchiveBadRequest(static fn () => $service->store('u', $data));
+		$data['content'] = '{"format":"llmchat","version":1,"created_at":"2026-01-02T03:04:05.000Z","messages":[]}';
+		expectArchiveBadRequest(static fn () => $service->store('u', $data));
+		$data['content'] = '{"format":"llmchat","version":1,"created_at":"2026-01-02T03:04:05.000Z","messages":[{"role":"user","content":""}]}';
+		expectArchiveBadRequest(static fn () => $service->store('u', $data));
+		$data['content'] = '{"format":"llmchat","version":1,"created_at":"tomorrow","messages":[{"role":"user","content":"x"}]}';
+		expectArchiveBadRequest(static fn () => $service->store('u', $data));
+		$data['content'] = archiveJson('client.attachments/01.png');
+		expectArchiveBadRequest(static fn () => $service->store('u', $data));
+		checkArchive(!$root->userFolder->nodeExists('LLM Chats'), 'invalid JSON wrote folders');
+	});
+
+	runArchiveTest('multipart references must match the uploaded files', static function () use ($uploadPath): void {
+		[$root, $mime, $validator, $service] = archiveServiceFixture();
+		$year = archiveYear($root);
+		queueArchiveRandom('0123456789ab');
+		$data = multipartArchiveData($uploadPath);
+		$data['content'] = archiveJson('client.attachments/missing.png');
+		expectArchiveBadRequest(static fn () => $service->store('u', $data));
+		checkArchive(!$year->nodeExists('client-0123456789ab.llmchat'), 'mismatched archive was published');
+		checkArchive(!$year->nodeExists('client-0123456789ab.attachments'), 'mismatched sidecar remains');
+	});
+
+	runArchiveTest('attachment kind must match the detected MIME', static function () use ($uploadPath): void {
+		[$root, $mime, $validator, $service] = archiveServiceFixture();
+		$year = archiveYear($root);
+		$mime->mime = 'text/plain';
+		queueArchiveRandom('0123456789ab');
+		expectArchiveBadRequest(static fn () => $service->store('u', multipartArchiveData($uploadPath)));
+		checkArchive(!$year->nodeExists('client-0123456789ab.llmchat'), 'MIME-mismatched archive was published');
+		checkArchive(!$year->nodeExists('client-0123456789ab.attachments'), 'MIME-mismatched sidecar remains');
+	});
+
+	runArchiveTest('multipart layout, staged move, path rewrite and MIME extension correction', static function () use ($uploadPath): void {
 		[$root, $mime, $validator, $service] = archiveServiceFixture();
 		$year = archiveYear($root);
 		$mime->mime = 'image/jpeg; charset=binary';
 		queueArchiveRandom('0123456789ab');
 		$data = multipartArchiveData($uploadPath, '01-photo.webp');
-		$data['markdown'] = "before\n\n![photo](client.attachments/01-photo.webp)\nafter";
+		$data['content'] = archiveJson('client.attachments/01-photo.webp');
 		// Use PHP's actual repeated files[] upload shape, not just a normalized list.
 		$data['files'] = [
 			'name' => ['01-photo.webp'],
@@ -743,17 +814,21 @@ namespace {
 		];
 
 		$result = $service->store('u', $data);
-		$finalName = 'client-0123456789ab.md';
+		$finalName = 'client-0123456789ab.llmchat';
 		$sidecarName = 'client-0123456789ab.attachments';
 		checkArchive($result['name'] === $finalName, 'unexpected random final name');
 		checkArchive($result['path'] === 'LLM Chats/2026/' . $finalName, 'unexpected result path');
-		$markdown = archiveFile($year, $finalName);
-		checkArchive($markdown->content === "before\n\n![photo](client-0123456789ab.attachments/01-photo.jpg)\nafter\n", 'markdown/link/MIME mismatch');
-		checkArchive($result['file_id'] === $markdown->getId(), 'result file ID mismatch');
+		$archive = archiveFile($year, $finalName);
+		$document = json_decode($archive->content, true, flags: JSON_THROW_ON_ERROR);
+		checkArchive($document['messages'][0]['attachments'][0]['path'] === 'client-0123456789ab.attachments/01-photo.jpg', 'archive path mismatch');
+		checkArchive($document['messages'][0]['attachments'][0]['mime'] === 'image/jpeg', 'archive MIME metadata mismatch');
+		checkArchive($document['messages'][0]['content'] === 'before client.attachments/01-photo.webp', 'message text was rewritten');
+		checkArchive($document['messages'][1]['content'] === 'after client.attachments/01-photo.webp', 'answer text was rewritten');
+		checkArchive($result['file_id'] === $archive->getId(), 'result file ID mismatch');
 		$sidecar = archiveFolder($year, $sidecarName);
 		checkArchive(archiveFile($sidecar, '01-photo.jpg')->content === 'actual-image-bytes', 'attachment bytes changed');
-		checkArchive(count($sidecar->getDirectoryListing()) === 1, 'staged markdown or extra file remains');
-		checkArchive(!$sidecar->nodeExists('.llmchat-archive.md'), 'staged markdown was not moved');
+		checkArchive(count($sidecar->getDirectoryListing()) === 1, 'staged archive or extra file remains');
+		checkArchive(!$sidecar->nodeExists('.llmchat-archive.llmchat'), 'staged archive was not moved');
 		checkArchive(archiveFile($year, 'keep.txt')->content === 'keep', 'preexisting data changed');
 		checkArchive($mime->paths === [$uploadPath], 'content MIME detector calls mismatch');
 		foreach (['01-photo.jpg', $finalName, $sidecarName] as $name) {
@@ -762,11 +837,11 @@ namespace {
 
 		$base = '/user/LLM Chats/2026/';
 		$attachmentWrite = archiveOperationIndex('write:' . $base . $sidecarName . '/01-photo.jpg#id=');
-		$stageWrite = archiveOperationIndex('write:' . $base . $sidecarName . '/.llmchat-archive.md#id=');
-		$move = archiveOperationIndex('move:' . $base . $sidecarName . '/.llmchat-archive.md->' . $base . $finalName);
+		$stageWrite = archiveOperationIndex('write:' . $base . $sidecarName . '/.llmchat-archive.llmchat#id=');
+		$move = archiveOperationIndex('move:' . $base . $sidecarName . '/.llmchat-archive.llmchat->' . $base . $finalName);
 		checkArchive($attachmentWrite !== false && $stageWrite !== false && $move !== false, 'write/stage/move operation missing');
 		checkArchive($attachmentWrite < $stageWrite && $stageWrite < $move, 'wrong attachment/stage/move order');
-		checkArchive(archiveOperationIndex('write:' . $base . $finalName . '#id=') === false, 'final markdown was written directly');
+		checkArchive(archiveOperationIndex('write:' . $base . $finalName . '#id=') === false, 'final archive was written directly');
 	});
 
 	runArchiveTest('attachment_count must be an integer and exactly match uploads', static function () use ($uploadPath): void {
@@ -829,18 +904,20 @@ namespace {
 	runArchiveTest('random suffix retries collisions without touching existing nodes', static function () use ($uploadPath): void {
 		[$root, $mime, $validator, $service] = archiveServiceFixture();
 		$year = archiveYear($root);
-		$year->newFile('client-aaaaaaaaaaaa.md', 'preexisting markdown');
+		$year->newFile('client-aaaaaaaaaaaa.llmchat', 'preexisting archive');
+		$year->newFile('client-bbbbbbbbbbbb.md', 'preexisting markdown');
 		$existing = $year->newFolder('client-bbbbbbbbbbbb.attachments');
 		assert($existing instanceof ArchiveServiceTestFolder);
 		$existing->newFile('keep.txt', 'preexisting sidecar data');
 		queueArchiveRandom('aaaaaaaaaaaa', 'bbbbbbbbbbbb', 'cccccccccccc');
 
 		$result = $service->store('u', multipartArchiveData($uploadPath));
-		checkArchive($result['name'] === 'client-cccccccccccc.md', 'collision retry failed');
+		checkArchive($result['name'] === 'client-cccccccccccc.llmchat', 'collision retry failed');
 		checkArchive(ArchiveServiceTestRandom::$calls === 3, 'random attempt count mismatch');
-		checkArchive(archiveFile($year, 'client-aaaaaaaaaaaa.md')->content === 'preexisting markdown', 'markdown collision victim changed');
-		checkArchive(!$year->nodeExists('client-aaaaaaaaaaaa.attachments'), 'sidecar created at markdown collision');
-		checkArchive(!$year->nodeExists('client-bbbbbbbbbbbb.md'), 'markdown created at sidecar collision');
+		checkArchive(archiveFile($year, 'client-aaaaaaaaaaaa.llmchat')->content === 'preexisting archive', 'archive collision victim changed');
+		checkArchive(!$year->nodeExists('client-aaaaaaaaaaaa.attachments'), 'sidecar created at archive collision');
+		checkArchive(!$year->nodeExists('client-bbbbbbbbbbbb.llmchat'), 'archive created at sidecar collision');
+		checkArchive(archiveFile($year, 'client-bbbbbbbbbbbb.md')->content === 'preexisting markdown', 'old Markdown archive changed');
 		$existing = archiveFolder($year, 'client-bbbbbbbbbbbb.attachments');
 		checkArchive(archiveFile($existing, 'keep.txt')->content === 'preexisting sidecar data', 'sidecar collision victim changed');
 		$created = archiveFolder($year, 'client-cccccccccccc.attachments');
@@ -852,55 +929,56 @@ namespace {
 		$year = archiveYear($root);
 		queueArchiveRandom('0123456789ab');
 		$data = multipartArchiveData($uploadPath);
+		$data['content'] = archiveJson('client.attachments/01.png', 'client.attachments/02.png');
 		$data['files'] = [archiveUpload($uploadPath, '01.png'), archiveUpload($uploadPath, '02.png')];
 		$data['attachment_count'] = 2;
 		ArchiveServiceTestFolder::$failWritePath = '/user/LLM Chats/2026/client-0123456789ab.attachments/02.png';
 		ArchiveServiceTestFolder::$failWriteAfterCreate = true;
 
 		expectArchiveWriteFailure(static fn () => $service->store('u', $data), 'injected write failure after create: 02.png');
-		checkArchiveRollback($year, 'client-0123456789ab.md');
+		checkArchiveRollback($year, 'client-0123456789ab.llmchat');
 		checkArchive(archiveOperationIndex('delete:/user/LLM Chats/2026/client-0123456789ab.attachments/02.png#id=') !== false, 'untracked partial attachment was not removed');
 	});
 
-	runArchiveTest('rollback removes staged markdown written before an injected failure', static function () use ($uploadPath): void {
+	runArchiveTest('rollback removes staged archive written before an injected failure', static function () use ($uploadPath): void {
 		[$root, $mime, $validator, $service] = archiveServiceFixture();
 		$year = archiveYear($root);
 		queueArchiveRandom('0123456789ab');
-		ArchiveServiceTestFolder::$failWritePath = '/user/LLM Chats/2026/client-0123456789ab.attachments/.llmchat-archive.md';
+		ArchiveServiceTestFolder::$failWritePath = '/user/LLM Chats/2026/client-0123456789ab.attachments/.llmchat-archive.llmchat';
 		ArchiveServiceTestFolder::$failWriteAfterCreate = true;
 
-		expectArchiveWriteFailure(static fn () => $service->store('u', multipartArchiveData($uploadPath)), 'injected write failure after create: .llmchat-archive.md');
-		checkArchiveRollback($year, 'client-0123456789ab.md');
+		expectArchiveWriteFailure(static fn () => $service->store('u', multipartArchiveData($uploadPath)), 'injected write failure after create: .llmchat-archive.llmchat');
+		checkArchiveRollback($year, 'client-0123456789ab.llmchat');
 	});
 
 	runArchiveTest('rollback handles move failure before publish', static function () use ($uploadPath): void {
 		[$root, $mime, $validator, $service] = archiveServiceFixture();
 		$year = archiveYear($root);
 		queueArchiveRandom('0123456789ab');
-		ArchiveServiceTestFile::$failMovePath = '/user/LLM Chats/2026/client-0123456789ab.md';
+		ArchiveServiceTestFile::$failMovePath = '/user/LLM Chats/2026/client-0123456789ab.llmchat';
 		ArchiveServiceTestFile::$failMoveAfterPublish = false;
 
 		expectArchiveWriteFailure(static fn () => $service->store('u', multipartArchiveData($uploadPath)), 'injected move failure before publish');
-		checkArchiveRollback($year, 'client-0123456789ab.md');
+		checkArchiveRollback($year, 'client-0123456789ab.llmchat');
 	});
 
-	runArchiveTest('rollback removes published markdown when move throws afterwards', static function () use ($uploadPath): void {
+	runArchiveTest('rollback removes published archive when move throws afterwards', static function () use ($uploadPath): void {
 		[$root, $mime, $validator, $service] = archiveServiceFixture();
 		$year = archiveYear($root);
 		queueArchiveRandom('0123456789ab');
-		ArchiveServiceTestFile::$failMovePath = '/user/LLM Chats/2026/client-0123456789ab.md';
+		ArchiveServiceTestFile::$failMovePath = '/user/LLM Chats/2026/client-0123456789ab.llmchat';
 		ArchiveServiceTestFile::$failMoveAfterPublish = true;
 
 		expectArchiveWriteFailure(static fn () => $service->store('u', multipartArchiveData($uploadPath)), 'injected move failure after publish');
-		checkArchiveRollback($year, 'client-0123456789ab.md');
+		checkArchiveRollback($year, 'client-0123456789ab.llmchat');
 		$deletes = array_values(array_filter(
 			ArchiveServiceTestNode::$operations,
-			static fn (string $operation): bool => str_starts_with($operation, 'delete:/user/LLM Chats/2026/client-0123456789ab.md#id=')
+			static fn (string $operation): bool => str_starts_with($operation, 'delete:/user/LLM Chats/2026/client-0123456789ab.llmchat#id=')
 		));
 		checkArchive(count($deletes) === 1, 'published target was not deleted exactly once');
 	});
 
-	runArchiveTest('move target race preserves a foreign markdown file', static function () use ($uploadPath): void {
+	runArchiveTest('move target race preserves a foreign archive file', static function () use ($uploadPath): void {
 		[$root, $mime, $validator, $service] = archiveServiceFixture();
 		$year = archiveYear($root);
 		queueArchiveRandom('0123456789ab');
@@ -913,14 +991,14 @@ namespace {
 
 		expectArchiveWriteFailure(
 			static fn () => $service->store('u', multipartArchiveData($uploadPath)),
-			'move target already exists: /user/LLM Chats/2026/client-0123456789ab.md'
+			'move target already exists: /user/LLM Chats/2026/client-0123456789ab.llmchat'
 		);
-		$foreign = archiveFile($year, 'client-0123456789ab.md');
+		$foreign = archiveFile($year, 'client-0123456789ab.llmchat');
 		checkArchive($foreign->getId() === $racerId, 'foreign target identity changed');
 		checkArchive($foreign->content === 'preexisting racer', 'foreign target content changed');
 		checkArchive(archiveFile($year, 'keep.txt')->content === 'keep', 'preexisting keep.txt changed');
 		checkArchive(!$year->nodeExists('client-0123456789ab.attachments'), 'new sidecar remains after move collision');
-		checkArchive(archiveOperationIndex('delete:/user/LLM Chats/2026/client-0123456789ab.md#id=') === false, 'rollback deleted foreign target');
+		checkArchive(archiveOperationIndex('delete:/user/LLM Chats/2026/client-0123456789ab.llmchat#id=') === false, 'rollback deleted foreign target');
 	});
 
 	$cleanupTemp();

@@ -55,6 +55,7 @@ function resetHarness() {
 		rewrites: [],
 		titles: [],
 		archives: [],
+		imports: [],
 		vmAborts: [],
 		vmPreparations: [],
 		vmAdapters: [],
@@ -150,6 +151,14 @@ Object.assign(harness.handlers, {
 		harness.persisted.chats.push(stored)
 		return stored
 	},
+	async importChat(chat, messages, attachments) {
+		const stored = { chat: plain(chat), messages: plain(messages), attachments: plain(attachments) }
+		harness.calls.imports.push(stored)
+		harness.persisted.chats.push(stored.chat)
+		harness.persisted.messages.push(...stored.messages)
+		harness.persisted.attachments.push(...stored.attachments)
+		return stored
+	},
 	async listMessages(chatId) {
 		harness.calls.messageReads.push(chatId)
 		const gate = harness.gates.reads.get(`messages:${chatId}`)
@@ -195,7 +204,7 @@ Object.assign(harness.handlers, {
 		if (harness.gates.archive) {
 			await harness.gates.archive.promise
 		}
-		return { path: 'Archive/chat.md' }
+		return { path: 'Archive/chat.llmchat' }
 	},
 	async toApiHistory(messages, attachments, options) {
 		const entry = { messages: plain(messages), attachments: plain(attachments), options: plain(options) }
@@ -257,8 +266,14 @@ Object.assign(harness.handlers, {
 	t: (app, text, variables = {}) => text.replace(/\{(\w+)\}/g, (match, key) => variables[key] ?? match),
 	parseMemoryCommand: () => null,
 	messageText: (content) => String(content ?? ''),
-	archiveMarkdown: () => 'archived markdown',
+	archiveChat: () => '{"format":"llmchat","version":1,"messages":[]}',
 	archiveSlug: () => 'archive-slug',
+	loadArchive: async () => {
+		throw new Error('unexpected loadArchive')
+	},
+	readFile: async () => {
+		throw new Error('unexpected readFile')
+	},
 	toolIdOf: () => null,
 	needsApproval: () => false,
 	confirmToolCall: () => {},
@@ -313,7 +328,8 @@ const stubSources = {
 	'@nextcloud/l10n': handlerModule(['t']),
 	'@nextcloud/initial-state': handlerModule(['loadState']),
 	'../services/api.js': 'export const api = { archive: (...args) => globalThis[Symbol.for("llmchat.chat-operations-test")].handlers.archive(...args) }',
-	'../services/archive.js': handlerModule(['archiveMarkdown', 'archiveSlug']),
+	'../services/archive.js': handlerModule(['archiveChat', 'archiveSlug', 'loadArchive']),
+	'../services/nextcloud.js': 'export const readFile = (...args) => globalThis[Symbol.for("llmchat.chat-operations-test")].handlers.readFile(...args)',
 	'../services/attachmentContent.js': handlerModule(['toApiHistory']),
 	'../services/attachments.js': 'export const MAX_ATTACHMENTS = 5',
 	'../services/db.js': handlerModule([
@@ -321,6 +337,7 @@ const stubSources = {
 		'putMessageWithAttachments',
 		'putMessage',
 		'putChat',
+		'importChat',
 		'listMessages',
 		'listAttachments',
 		'deleteMessages',
@@ -695,6 +712,47 @@ test('title completion during delete cannot resurrect the chat', async () => {
 	await deleting
 	assert.equal(store.chats.some((chat) => chat.id === 'A'), false)
 	assert.equal(harness.persisted.chats.some((chat) => chat.id === 'A'), false)
+})
+
+test('retry actions without a usable profile never delete the existing history', async () => {
+	const { store, config } = setupStore()
+	const before = plain(store.messages)
+	config.profiles = []
+	config.connections = []
+
+	assert.equal(await store.regenerate(), false)
+	assert.equal(await store.editAndRetry('a-user', 'replacement'), false)
+	assert.deepEqual(plain(store.messages), before)
+	assert.equal(harness.calls.deletedMessages.length, 0)
+	assert.equal(harness.calls.rewrites.length, 0)
+	assert.equal(harness.calls.completions.length, 0)
+})
+
+test('an imported archive is editable and can be continued with the default profile', async () => {
+	const { store } = setupStore()
+	harness.handlers.loadArchive = async () => ({
+		title: 'Imported chat',
+		createdAt: 1000,
+		warnings: [],
+		messages: [
+			{ role: 'user', content: 'old question', ts: 1, attachments: [] },
+			{ role: 'assistant', content: 'old answer', ts: 2, attachments: [] },
+		],
+	})
+
+	const imported = await store.importArchive('Archive/chat.llmchat')
+	assert.equal(imported.title, 'Imported chat')
+	assert.equal(imported.profile_id, 'profile-a')
+	assert.equal(store.activeId, imported.id)
+	assert.deepEqual(store.messages.map((message) => message.content), ['old question', 'old answer'])
+
+	harness.completionContent = 'new answer'
+	assert.equal(await store.send('new question'), true)
+	await waitFor(() => !store.generating && harness.calls.completions.length === 1, 'continued imported chat')
+	const history = harness.calls.histories[0].messages
+	assert.deepEqual(history.map((message) => message.content), ['old question', 'old answer', 'new question'])
+	assert.equal(harness.calls.completions[0].profile.id, 'profile-a')
+	assert.equal(store.messages.at(-1).content, 'new answer')
 })
 
 test('archive completion during delete cannot resurrect the chat', async () => {

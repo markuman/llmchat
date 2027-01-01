@@ -82,9 +82,10 @@ show processing errors immediately. Bytes go browser → LLM and stay local unti
 
 </td><td valign="top">
 
-### 🗂️ Archives with the evidence
-Archiving writes the Markdown chat and, when present, a sibling `.attachments/` folder with the
-files and relative links. Nextcloud Text renders the images; failed archives are rolled back.
+### 🗂️ Archives you can continue
+Archiving writes a versioned JSON `.llmchat` file and, when present, a sibling `.attachments/`
+folder with the files and relative paths. Click the file in Nextcloud to import it as an editable
+local chat and keep chatting. Failed archives are rolled back.
 
 </td></tr>
 <tr><td valign="top">
@@ -97,14 +98,15 @@ or write your own.
 </td><td valign="top">
 
 ### 📂 Straight from Files
-"LLM Chat" in any file's menu opens a new chat with the path already in the prompt. Type the
-question, hit Shift+Enter (Enter sends, if you switch that on under Settings → General).
+"LLM Chat" in any other file's menu opens a new chat with the path already in the prompt. Type the
+question, hit Shift+Enter (Enter sends, if you switch that on under Settings → General). A `.llmchat`
+file instead opens as an editable import.
 
 </td></tr>
 <tr><td valign="top">
 
 ### 💾 Chats live in your browser
-IndexedDB, not the server. Searchable in place, and the ones worth keeping archive as Markdown —
+IndexedDB, not the server. Searchable in place, and the ones worth keeping archive as `.llmchat` —
 with an attachment folder when needed — into your Nextcloud files. Versioning and sync for free.
 
 </td><td valign="top">
@@ -275,11 +277,12 @@ compact and memory side calls receive **text only**, never attachment bytes. The
 indicator counts text normally and estimates images from their pixel dimensions.
 
 **Archiving is the deliberate Nextcloud exception.** Only then are attachment bytes uploaded, as
-multipart form data. The archive contains `{slug}.md` next to `{slug}.attachments/`; the slug gets a
-unique suffix to avoid collisions. Files are numbered (`01-name.png`, `02-document.pdf`) and linked
-relatively, so Nextcloud Text renders images. Server-side checks cover names, actual MIME types and
-sizes, and any failure cleans up the incomplete archive. The prepared image version is archived,
-which is also what was sent to the model.
+multipart form data. The archive contains `{slug}.llmchat` next to `{slug}.attachments/`; the slug
+gets a unique suffix to avoid collisions. Files are numbered (`01-name.png`, `02-document.pdf`) and
+referenced by relative paths in the JSON document. Server-side checks cover names, actual MIME types
+and sizes, and any failure cleans up the incomplete archive. The prepared image version is archived,
+which is also what was sent to the model. When importing, the sidecar is read again; if it is missing,
+the conversation still opens and the missing attachments are reported.
 
 ---
 
@@ -600,7 +603,7 @@ server creates the empty file once when you save a memory; that is the only time
 | Connections, profiles, preferences | Nextcloud database | should follow you across devices |
 | API keys | Nextcloud database, encrypted (`ICrypto`) | see [Security](#-security) |
 | **Active chats and direct attachments** | **your browser (IndexedDB), attachments as Blobs** | the server has no business seeing them |
-| Archived chats | your Nextcloud files, as Markdown plus an optional `.attachments/` folder | search, versioning, sharing, sync for free |
+| Archived chats | your Nextcloud files, as `.llmchat` JSON plus an optional `.attachments/` folder | search, versioning, sharing, sync for free |
 | Memory | your Nextcloud files, as Markdown | readable, editable, versioned – written by your browser via WebDAV, never by this app's server code |
 | **Optional Linux VM disk and snapshots** | **this browser profile (OPFS and a separate IndexedDB), keyed by origin + Nextcloud uid** | shared by VM-authorized chats in this browser only; never synced to another device |
 
@@ -614,16 +617,19 @@ server creates the empty file once when you save a memory; that is the only time
 > unless server-side encryption says otherwise. Same for attachment bytes uploaded by an explicit
 > archive. Keep all of it to what you would put in a note.
 
-The Markdown lands in `{folder}/{YYYY}/{YYYY-MM-DD}-{slug}.md` and contains the conversation, not
-configuration: your messages as plain text, the answers quoted twice (`> > …`), a `---` at every
-change of speaker. No front matter, no profile, model or system prompt — title and date are in the file
-name, and the file is for reading the chat back, not for reproducing the setup.
+The `.llmchat` file lands in `{folder}/{YYYY}/{YYYY-MM-DD}-{slug}.llmchat`. It is versioned JSON
+containing the conversation, not configuration: message roles, text, timestamps and optional
+reasoning/model labels. No profile, system prompt, tool log or API key is included. Clicking the file
+in Nextcloud imports a fresh, editable copy into this browser and assigns the default profile, so you
+can continue chatting immediately. The Nextcloud file is not continuously synchronized with that
+local copy; archive again when you want a new snapshot.
 
-When a chat has direct attachments, the slug gets a unique suffix and the Markdown sits next to
-`{slug}.attachments/`. Numbered files are linked relatively (`01-name.png`, `02-document.pdf`), so
-images render in Nextcloud Text and PDFs/text files remain ordinary downloads. Deleting a chat or
-message locally also deletes its IndexedDB attachments; archiving is the only operation that copies
-those bytes to Nextcloud.
+When a chat has direct attachments, the slug gets a unique suffix and the JSON sits next to
+`{slug}.attachments/`. Numbered files are referenced by relative paths (`01-name.png`,
+`02-document.pdf`). Deleting a chat or message locally also deletes its IndexedDB attachments;
+archiving is the only operation that copies those bytes to Nextcloud. Import reads them back when the
+sidecar is present; without it, the text still imports and a warning reports the loss. Rendered PDF
+page scans are derived data and are not duplicated; the original PDF and extracted text are preserved.
 
 ---
 

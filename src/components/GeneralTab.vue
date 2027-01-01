@@ -136,7 +136,7 @@
 				</NcButton>
 			</div>
 			<p class="tab__hint">
-				{{ t('llmchat', 'Archived chats are written there as Markdown files. The local copy stays in this browser.') }}
+				{{ t('llmchat', 'Archived chats are written there as .llmchat files. Click one in Files to import it as an editable local chat. The local copy stays in this browser.') }}
 			</p>
 		</section>
 

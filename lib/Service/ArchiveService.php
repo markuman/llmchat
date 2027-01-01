@@ -68,7 +68,7 @@ class ArchiveService {
 	}
 
 	/**
-	 * @param array{title?: mixed, markdown?: mixed, created_at?: mixed, slug?: mixed, attachment_count?: mixed, files?: mixed} $data
+	 * @param array{title?: mixed, content?: mixed, created_at?: mixed, slug?: mixed, attachment_count?: mixed, files?: mixed} $data
 	 * @return array{path: string, name: string, file_id: int}
 	 */
 	public function store(string $userId, array $data): array {
@@ -77,10 +77,11 @@ class ArchiveService {
 			$title = $this->l10n->t('Untitled chat');
 		}
 
-		$body = (string)($data['markdown'] ?? '');
+		$body = (string)($data['content'] ?? '');
 		if (trim($body) === '') {
-			throw new BadRequestException('markdown must not be empty');
+			throw new BadRequestException('content must not be empty');
 		}
+		$document = $this->decodeArchive($body);
 
 		$created = $this->parseDate((string)($data['created_at'] ?? ''));
 		$settings = $this->settings->get($userId);
@@ -91,6 +92,13 @@ class ArchiveService {
 		$expectedCount = $data['attachment_count'] ?? 0;
 		if (!is_int($expectedCount) || $expectedCount < 0 || $expectedCount !== count($uploads)) {
 			throw new BadRequestException('attachment count does not match the uploaded files');
+		}
+		$referenceCount = 0;
+		foreach ($document->messages as $message) {
+			$referenceCount += count($message->attachments ?? []);
+		}
+		if ($referenceCount !== $expectedCount) {
+			throw new BadRequestException('attachment count does not match the archive references');
 		}
 		$clientSlug = null;
 		$base = $created->format('Y-m-d') . '-' . $this->slug($title);
@@ -116,13 +124,13 @@ class ArchiveService {
 
 			$content = rtrim($body) . "\n";
 			if ($clientSlug !== null) {
-				// A random suffix makes the sidecar and the final markdown name
+				// A random suffix makes the sidecar and the final archive name
 				// unique without a check-then-create race between two archives.
 				$finalSlug = $this->uniqueAttachmentSlug($targetDir, $clientSlug);
-				$filename = $finalSlug . '.md';
+				$filename = $finalSlug . '.llmchat';
 				$this->validateFilename($filename);
 				$this->validateFilename($finalSlug . '.attachments');
-				$content = $this->rewriteAttachmentLinks($content, $clientSlug, $finalSlug, $uploads);
+				$content = $this->rewriteAttachmentPaths($content, $clientSlug, $finalSlug, $uploads);
 				$attachmentDir = $targetDir->newFolder($finalSlug . '.attachments');
 				$createdFolders[] = $attachmentDir;
 
@@ -142,16 +150,16 @@ class ArchiveService {
 					}
 				}
 
-				// Stage markdown inside the new, uniquely owned sidecar. It becomes
+				// Stage the archive inside the new, uniquely owned sidecar. It becomes
 				// visible at its final path only after every attachment succeeded.
-				$markdown = $attachmentDir->newFile('.llmchat-archive.md', $content);
-				$createdFiles[] = $markdown;
+				$archive = $attachmentDir->newFile('.llmchat-archive.llmchat', $content);
+				$createdFiles[] = $archive;
 				$publishAttempted = true;
-				$publishedFileId = $markdown->getId();
-				$file = $markdown->move($targetDir->getFullPath($filename));
+				$publishedFileId = $archive->getId();
+				$file = $archive->move($targetDir->getFullPath($filename));
 				$createdFiles[] = $file;
 			} else {
-				// The plain JSON archive keeps its historical name and write path.
+				// The plain JSON archive keeps its date-title name and write path.
 				$filename = $this->uniqueName($targetDir, $base);
 				$this->validateFilename($filename);
 				$file = $targetDir->newFile($filename, $content);
@@ -186,7 +194,7 @@ class ArchiveService {
 	}
 
 	/**
-	 * @return list<array{name: string, client_name: string, tmp_name: string}>
+	 * @return list<array{name: string, client_name: string, tmp_name: string, mime: string}>
 	 */
 	private function validateUploads(mixed $raw): array {
 		$uploads = $this->normalizeUploads($raw);
@@ -258,6 +266,7 @@ class ArchiveService {
 				'name' => $name,
 				'client_name' => $clientName,
 				'tmp_name' => $tmpName,
+				'mime' => $mime,
 			];
 		}
 
@@ -367,31 +376,112 @@ class ArchiveService {
 		return substr($base, 0, 240) . '.' . $extension;
 	}
 
+	private function validArchiveDate(mixed $value): bool {
+		if (!is_string($value) || preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/D', $value) !== 1) {
+			return false;
+		}
+		try {
+			$date = new \DateTimeImmutable($value);
+		} catch (\Exception) {
+			return false;
+		}
+		return $date->format('Y-m-d\TH:i:s.v\Z') === $value;
+	}
+
+	private function decodeArchive(string $body): \stdClass {
+		try {
+			$document = json_decode($body, false, 512, JSON_THROW_ON_ERROR);
+		} catch (\JsonException $e) {
+			throw new BadRequestException('archive content must be valid JSON', 0, $e);
+		}
+		if (!is_object($document) || ($document->format ?? null) !== 'llmchat'
+			|| ($document->version ?? null) !== 1 || !isset($document->messages) || !is_array($document->messages)
+			|| $document->messages === [] || !$this->validArchiveDate($document->created_at ?? null)
+		) {
+			throw new BadRequestException('archive content is not a supported .llmchat document');
+		}
+		foreach ($document->messages as $message) {
+			if (!is_object($message) || !in_array($message->role ?? null, ['user', 'assistant'], true)
+				|| !is_string($message->content ?? null)
+				|| (property_exists($message, 'attachments') && !is_array($message->attachments))
+				|| ($message->content === '' && count($message->attachments ?? []) === 0)
+			) {
+				throw new BadRequestException('archive content contains an invalid message');
+			}
+			foreach ($message->attachments ?? [] as $attachment) {
+				if (!is_object($attachment) || !is_string($attachment->name ?? null)
+					|| !is_string($attachment->path ?? null)
+					|| !in_array($attachment->kind ?? null, ['image', 'pdf', 'text'], true)
+					|| (property_exists($attachment, 'mime') && !is_string($attachment->mime))
+				) {
+					throw new BadRequestException('archive content contains an invalid attachment');
+				}
+			}
+		}
+		return $document;
+	}
+
+	private function mimeMatchesKind(string $kind, string $mime): bool {
+		return match ($kind) {
+			'image' => str_starts_with($mime, 'image/'),
+			'pdf' => $mime === 'application/pdf',
+			'text' => !str_starts_with($mime, 'image/') && $mime !== 'application/pdf',
+			default => false,
+		};
+	}
+
 	/**
-	 * @param list<array{name: string, client_name: string, tmp_name: string}> $uploads
+	 * @param list<array{name: string, client_name: string, tmp_name: string, mime: string}> $uploads
 	 */
-	private function rewriteAttachmentLinks(
+	private function rewriteAttachmentPaths(
 		string $body,
 		string $clientSlug,
 		string $finalSlug,
 		array $uploads,
 	): string {
+		$document = $this->decodeArchive($body);
+		$replacements = [];
 		foreach ($uploads as $upload) {
-			$oldLink = $clientSlug . '.attachments/' . $upload['client_name'];
-			$newLink = $finalSlug . '.attachments/' . $upload['name'];
-			if ($oldLink !== $newLink) {
-				$body = str_replace($oldLink, $newLink, $body);
+			$oldPath = $clientSlug . '.attachments/' . $upload['client_name'];
+			$replacements[$oldPath] = [
+				'path' => $finalSlug . '.attachments/' . $upload['name'],
+				'mime' => $upload['mime'],
+			];
+		}
+		$oldPrefix = $clientSlug . '.attachments/';
+		$references = [];
+
+		// Change only attachment metadata. A message may quote the same path as
+		// ordinary text; a global string replacement would corrupt that text.
+		foreach ($document->messages as $message) {
+			foreach ($message->attachments ?? [] as $attachment) {
+				$oldPath = $attachment->path;
+				$filename = str_starts_with($oldPath, $oldPrefix) ? substr($oldPath, strlen($oldPrefix)) : '';
+				if ($filename === '' || str_contains($filename, '/') || isset($references[$oldPath])
+					|| !isset($replacements[$oldPath])
+				) {
+					throw new BadRequestException('archive attachment references do not match the uploads');
+				}
+				$references[$oldPath] = true;
+				$mime = $replacements[$oldPath]['mime'];
+				if (!$this->mimeMatchesKind($attachment->kind, $mime)) {
+					throw new BadRequestException('attachment kind does not match its content type');
+				}
+				$attachment->path = $replacements[$oldPath]['path'];
+				$attachment->mime = $mime;
+			}
+		}
+		foreach (array_keys($replacements) as $oldPath) {
+			if (!isset($references[$oldPath])) {
+				throw new BadRequestException('every upload must be referenced by the archive');
 			}
 		}
 
-		if ($clientSlug !== $finalSlug) {
-			$body = str_replace(
-				$clientSlug . '.attachments/',
-				$finalSlug . '.attachments/',
-				$body
-			);
+		try {
+			return json_encode($document, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+		} catch (\JsonException $e) {
+			throw new BadRequestException('archive content could not be encoded as JSON', 0, $e);
 		}
-		return $body;
 	}
 
 	private function parseDate(string $raw): \DateTimeImmutable {
@@ -437,7 +527,7 @@ class ArchiveService {
 	private function uniqueAttachmentSlug(Folder $folder, string $base): string {
 		do {
 			$slug = $base . '-' . bin2hex(random_bytes(6));
-		} while ($folder->nodeExists($slug . '.md') || $folder->nodeExists($slug . '.attachments'));
+		} while ($folder->nodeExists($slug . '.llmchat') || $folder->nodeExists($slug . '.attachments'));
 
 		return $slug;
 	}
@@ -446,12 +536,12 @@ class ArchiveService {
 		$slug = $base;
 		$counter = 2;
 
-		while ($folder->nodeExists($slug . '.md')) {
+		while ($folder->nodeExists($slug . '.llmchat')) {
 			$slug = $base . '-' . $counter;
 			$counter++;
 		}
 
-		return $slug . '.md';
+		return $slug . '.llmchat';
 	}
 
 	/**

@@ -175,6 +175,25 @@ test('message and attachment writes commit atomically and roll back on failure',
 	assert.deepEqual((await db.listAttachments('chat')).map((item) => item.id), ['valid-file'])
 })
 
+test('importChat stores a complete editable chat atomically', async () => {
+	const imported = chat('imported', 10)
+	const importedMessage = message('imported-message', 'imported', 20)
+	const importedAttachment = attachment('imported-file', 'imported-message', 'imported')
+	const stored = await db.importChat(imported, [importedMessage], [importedAttachment])
+
+	assert.deepEqual(stored.chat, imported)
+	assert.deepEqual(await db.getChat('imported'), imported)
+	assert.deepEqual(await db.listMessages('imported'), [importedMessage])
+	assert.equal((await db.listAttachments('imported'))[0].bytes instanceof Blob, true)
+
+	await assert.rejects(db.importChat(chat('broken'), [message('broken-message', 'broken')], [{
+		message_id: 'broken-message',
+		chat_id: 'broken',
+	}]), { name: 'DataError' })
+	assert.equal(await db.getChat('broken'), undefined)
+	assert.deepEqual(await db.listMessages('broken'), [])
+})
+
 test('deleteMessages, deleteChat and deleteAllChats cascade through attachments', async () => {
 	await db.putChat(chat('one'))
 	await db.putChat(chat('two', 2))

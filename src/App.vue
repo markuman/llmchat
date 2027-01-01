@@ -7,8 +7,9 @@
 				class="llmchat-workspace"
 				:class="{ 'llmchat-workspace--split': vm.view === 'split' }"
 				:style="{ '--llm-split': vm.terminal_ratio }">
-				<SetupHint v-if="!config.hasProfiles" v-show="vm.view !== 'terminal'" @openManager="openManager(null)" />
-				<ChatView v-if="config.hasProfiles" v-show="vm.view !== 'terminal'" />
+				<SetupHint v-if="!config.hasProfiles && !chat.activeChat" v-show="vm.view !== 'terminal'" @openManager="openManager(null)" />
+				<!-- an imported archive remains readable even before a profile exists -->
+				<ChatView v-if="config.hasProfiles || chat.activeChat" v-show="vm.view !== 'terminal'" />
 				<SplitHandle v-if="vm.view === 'split'" v-model="vm.terminal_ratio" />
 
 				<!-- exactly one cross-chat dock and exactly one mounted terminal -->
@@ -48,24 +49,25 @@ import { useVmStore } from './store/vm.js'
 const MAX_PROMPT_CHARS = 4000
 
 /**
- * Reads what the page was opened with (issue #20).
+ * Reads what the page was opened with (issue #20 and .llmchat imports).
  *
  * `?path=` comes from the Files action and is a file path, so it arrives
  * quoted — the same treatment the file picker gives a path, for the same
- * reason. `?prompt=` is free text for anyone linking into the app.
+ * reason. `?prompt=` is free text for anyone linking into the app. `?archive=`
+ * names a .llmchat file to import instead of starting a new conversation.
  *
- * The parameter is dropped from the address bar afterwards: it has been
- * consumed, and leaving it there means reloading the page silently starts a
- * second chat about the same file.
+ * The parameters are dropped from the address bar afterwards: they have been
+ * consumed, and leaving them there means reloading the page silently starts a
+ * second chat or imports the same file again.
  *
- * @return {string} text for the composer, or an empty string
+ * @return {{prompt: string, archive: string}} startup options for the chat store
  */
-function initialPrompt() {
+function initialOptions() {
 	let params
 	try {
 		params = new URLSearchParams(window.location.search)
 	} catch {
-		return ''
+		return { prompt: '', archive: '' }
 	}
 
 	// Truncated before quoting, not after: cutting the result would drop the
@@ -73,17 +75,19 @@ function initialPrompt() {
 	// the user types next. Nothing legitimate comes near the limit — but a
 	// path is the one input here whose delimiters carry meaning.
 	const path = relativeToHome(params.get('path') ?? '').trim().slice(0, MAX_PROMPT_CHARS)
-	const raw = path === ''
+	const archive = relativeToHome(params.get('archive') ?? '').trim().slice(0, MAX_PROMPT_CHARS)
+	const prompt = path === ''
 		? (params.get('prompt') ?? '').trim().slice(0, MAX_PROMPT_CHARS)
 		: `${quotePath(path)} `
 
-	if (raw === '') {
-		return ''
+	if (prompt === '' && archive === '') {
+		return { prompt: '', archive: '' }
 	}
 
 	try {
 		params.delete('path')
 		params.delete('prompt')
+		params.delete('archive')
 		const query = params.toString()
 		window.history.replaceState(
 			window.history.state,
@@ -91,10 +95,10 @@ function initialPrompt() {
 			window.location.pathname + (query === '' ? '' : `?${query}`) + window.location.hash,
 		)
 	} catch {
-		// a browser that refuses replaceState still gets the prompt
+		// a browser that refuses replaceState still gets the startup options
 	}
 
-	return raw
+	return { prompt, archive }
 }
 
 export default {
@@ -155,7 +159,7 @@ export default {
 	},
 
 	mounted() {
-		this.chat.init({ prompt: initialPrompt() })
+		this.chat.init(initialOptions())
 	},
 
 	methods: {

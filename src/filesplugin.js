@@ -6,14 +6,14 @@
  * This is a second, tiny bundle: it is loaded on every page of the Files app,
  * so it must not drag in Vue, pinia, pdf.js or the chat itself. Everything it
  * does is build a URL and follow it — the app on the other end takes the
- * `path` parameter from there.
+ * `path` parameter for a new prompt or `archive` for a .llmchat import.
  *
  * Deliberately a link and not a message to an already-open tab: the chat
  * keeps its history in IndexedDB in the browser, and opening it fresh is both
  * simpler and the thing a user clicking a menu entry expects.
  */
 
-import { registerFileAction } from '@nextcloud/files'
+import { DefaultType, registerFileAction } from '@nextcloud/files'
 import { translate as t } from '@nextcloud/l10n'
 import { generateUrl } from '@nextcloud/router'
 
@@ -39,6 +39,26 @@ function chatUrlFor(node) {
 	return generateUrl('/apps/llmchat/?path={path}', { path })
 }
 
+/** @param {object} node file or folder @return {boolean} whether it is a chat archive */
+function isArchive(node) {
+	if (node?.type !== 'file') {
+		return false
+	}
+	const extension = String(node?.extension ?? '').toLowerCase()
+	return extension === '.llmchat' || extension === 'llmchat'
+		|| (extension === '' && String(node?.path ?? '').toLowerCase().endsWith('.llmchat'))
+}
+
+/** @param {object} node archive file @return {string|null} app import url */
+function archiveUrlFor(node) {
+	const path = String(node?.path ?? '').trim()
+	if (path === '' || path === '/') {
+		return null
+	}
+
+	return generateUrl('/apps/llmchat/?archive={path}', { path })
+}
+
 registerFileAction({
 	id: 'llmchat',
 
@@ -55,7 +75,7 @@ registerFileAction({
 	 * @param {object} context action context
 	 * @return {boolean} whether to show the entry
 	 */
-	enabled: ({ nodes }) => nodes.length === 1 && chatUrlFor(nodes[0]) !== null,
+	enabled: ({ nodes }) => nodes.length === 1 && !isArchive(nodes[0]) && chatUrlFor(nodes[0]) !== null,
 
 	/**
 	 * @param {object} context action context with exactly one node
@@ -78,4 +98,30 @@ registerFileAction({
 	// after the built-in verbs (open, download, …), before the destructive
 	// ones at the bottom
 	order: 20,
+})
+
+// A real default action, not just another menu entry: clicking a .llmchat
+// file imports it into IndexedDB and opens an editable chat.
+registerFileAction({
+	id: 'llmchat-open-archive',
+
+	displayName: () => t('llmchat', 'Open in LLM Chat'),
+	title: () => t('llmchat', 'Import this chat and continue chatting'),
+	iconSvgInline: () => ICON_SVG,
+	default: DefaultType.DEFAULT,
+
+	enabled: ({ nodes }) => nodes.length === 1 && isArchive(nodes[0]) && archiveUrlFor(nodes[0]) !== null,
+
+	async exec({ nodes: [node] }) {
+		const url = archiveUrlFor(node)
+		if (url === null) {
+			return false
+		}
+		window.open(url, '_blank', 'noopener,noreferrer')
+		return null
+	},
+
+	// Before open-in-files (-1000 in recent/search) and the usual viewers.
+	// Files selects the first enabled default action in this order.
+	order: -2000,
 })

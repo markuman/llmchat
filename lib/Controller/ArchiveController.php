@@ -26,20 +26,21 @@ class ArchiveController extends ApiController {
 
 	/**
 	 * JSON archives keep the title/date name. Multipart attachment archives
-	 * also supply the client slug used in their relative links. Profile, model
-	 * and system prompt are not part of the archive; older fields are ignored.
+	 * also supply the client slug used in their relative paths. Profile, model
+	 * and system prompt are not part of the archive. The pre-5.0 markdown
+	 * field is intentionally no longer accepted.
 	 */
 	#[NoAdminRequired]
 	public function store(
 		string $title,
-		string $markdown,
+		string $content,
 		?string $created_at = null,
 		?string $slug = null,
 		?int $attachment_count = null,
 	): DataResponse {
 		return $this->handle(fn () => $this->service->store($this->uid(), [
 			'title' => $title,
-			'markdown' => $markdown,
+			'content' => $content,
 			'created_at' => $created_at,
 			'slug' => $slug,
 			'attachment_count' => $attachment_count,

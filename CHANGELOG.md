@@ -5,6 +5,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+## 5.0.0 – 2027-01-01
+
+### Added
+- **Reusable `.llmchat` archives.** Clicking a `.llmchat` file in Nextcloud Files now imports it as
+  a normal editable chat in LLM Chat. The default profile is assigned, so the conversation can be
+  continued immediately. Attachments are read from the sibling `.attachments/` folder when present.
+
+### Changed
+- **Breaking: Nextcloud archives are JSON, not Markdown.** Archiving writes a versioned `.llmchat`
+  document instead of a `.md` file. It contains messages and attachment metadata, but no profile,
+  system prompt, tool log or API key. The separate local “Download as Markdown” action is unchanged.
+- The archive endpoint accepts `content` instead of the old `markdown` field.
+
+### Upgrading
+- Existing Markdown archives are left untouched and are not converted automatically. New archives
+  use `.llmchat`; imported chats are independent local copies, not live-synchronized with the file.
+  Original PDFs and extracted text are preserved; derived rendered PDF page scans are not duplicated.
+
 ## 4.3.0 – 2027-01-01
 
 ### Added

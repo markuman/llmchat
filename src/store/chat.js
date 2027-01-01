@@ -8,7 +8,7 @@ import { t } from '@nextcloud/l10n'
 import { defineStore } from 'pinia'
 import { markRaw } from 'vue'
 import { api } from '../services/api.js'
-import { archiveMarkdown, archiveSlug } from '../services/archive.js'
+import { archiveChat, archiveSlug, loadArchive } from '../services/archive.js'
 import { toApiHistory } from '../services/attachmentContent.js'
 import { MAX_ATTACHMENTS } from '../services/attachments.js'
 import * as db from '../services/db.js'
@@ -20,6 +20,7 @@ import {
 } from '../services/llm.js'
 import * as mcp from '../services/mcp.js'
 import { messageText, parseMemoryCommand } from '../services/memory.js'
+import { readFile } from '../services/nextcloud.js'
 import {
 	confirmToolCall,
 	executeTool,
@@ -32,7 +33,7 @@ import { useConfigStore } from './config.js'
 import { useMemoryStore } from './memory.js'
 import { useVmStore } from './vm.js'
 
-export { archiveMarkdown }
+export { archiveChat }
 
 const DAY = 24 * 60 * 60 * 1000
 
@@ -461,13 +462,16 @@ export const useChatStore = defineStore('chat', {
 		 * @param {object} [options] startup options
 		 * @param {string} [options.prompt] text to open a fresh chat with
 		 *   (issue #20). Anything else opens the most recent chat as usual.
+		 * @param {string} [options.archive] .llmchat file to import and open
 		 */
-		async init({ prompt = '' } = {}) {
+		async init({ prompt = '', archive = '' } = {}) {
 			this.loading = true
 			try {
 				this.chats = await db.listChats()
 
-				if (prompt) {
+				if (archive) {
+					await this.importArchive(archive)
+				} else if (prompt) {
 					// A new chat, not the last one: arriving from a file is a
 					// new question, and appending it to whatever conversation
 					// happened to be open last would be a surprise — worse,
@@ -867,7 +871,17 @@ export const useChatStore = defineStore('chat', {
 					}
 					context.profile = profile
 					context.connection = config.connectionById(profile.connection_id)
+					if (!context.connection) {
+						this.error = t('llmchat', 'No usable profile — set up a connection and a profile first.')
+						this.finishOperation(context)
+						return false
+					}
 					await this.touchChatById(context.chatId, { profile_id: profileId })
+				}
+				if (!context.profile || !context.connection) {
+					this.error = t('llmchat', 'No usable profile — set up a connection and a profile first.')
+					this.finishOperation(context)
+					return false
 				}
 				if (!this.isOperationCurrent(context)) {
 					this.finishOperation(context)
@@ -947,6 +961,11 @@ export const useChatStore = defineStore('chat', {
 			}
 
 			const context = this.beginOperation()
+			if (!context.profile || !context.connection) {
+				this.error = t('llmchat', 'No usable profile — set up a connection and a profile first.')
+				this.finishOperation(context)
+				return false
+			}
 			try {
 				const index = context.messages.findIndex((message) => message.id === messageId)
 				if (index === -1) {
@@ -1858,12 +1877,97 @@ export const useChatStore = defineStore('chat', {
 		},
 
 		/**
+		 * Imports a .llmchat file as a normal, editable local chat. Fresh ids
+		 * keep it independent from every chat already in this browser; the
+		 * default profile is assigned so the next send works immediately.
+		 *
+		 * @param {string} path archive path relative to the user's home
+		 * @return {Promise<object|null>} the imported chat, or null on failure
+		 */
+		async importArchive(path) {
+			const sourcePath = String(path ?? '').replace(/^\/+/, '')
+			if (!sourcePath) {
+				return null
+			}
+			const serial = ++this.openSerial
+			this.opening = true
+			this.abort({ invalidate: true })
+			this.clearSearch()
+			this.pendingPrompt = ''
+
+			try {
+				const imported = await loadArchive(sourcePath, readFile)
+				if (serial !== this.openSerial) {
+					return null
+				}
+				const config = useConfigStore()
+				const chatId = db.uid()
+				const chat = {
+					id: chatId,
+					title: imported.title || t('llmchat', 'Untitled chat'),
+					profile_id: config.defaultProfile?.id ?? null,
+					archived_path: sourcePath,
+					created_at: imported.createdAt,
+					updated_at: Date.now(),
+				}
+				const messages = []
+				const attachments = []
+				imported.messages.forEach((item, index) => {
+					const messageId = db.uid()
+					const records = item.attachments.map((file) => ({
+						...file,
+						id: db.uid(),
+						chat_id: chatId,
+						message_id: messageId,
+					}))
+					messages.push({
+						id: messageId,
+						chat_id: chatId,
+						role: item.role,
+						content: item.content,
+						ts: Number.isFinite(item.ts) ? item.ts : imported.createdAt + index,
+						attachments: records.map((record) => record.id),
+						...(item.reasoning !== undefined ? { reasoning: item.reasoning } : {}),
+						...(item.model !== undefined ? { model: item.model } : {}),
+					})
+					attachments.push(...records)
+				})
+
+				const stored = await db.importChat(chat, messages, attachments)
+				if (serial !== this.openSerial) {
+					await db.deleteChat(chatId).catch(() => {})
+					return null
+				}
+				this.chats = [stored.chat, ...this.chats]
+				this.activeId = stored.chat.id
+				this.messages = stored.messages
+				this.attachments = stored.attachments
+				this.highlightId = null
+				this.error = null
+				if (imported.warnings.length > 0) {
+					showWarning(t('llmchat', 'Some attachment data could not be imported; the chat text is still available.'))
+				}
+				showSuccess(t('llmchat', 'Imported {path}. You can continue chatting.', { path: sourcePath }))
+				return stored.chat
+			} catch (error) {
+				if (serial === this.openSerial) {
+					this.error = error.message
+					showError(t('llmchat', 'Could not open chat: {message}', { message: error.message }))
+				}
+				return null
+			} finally {
+				if (serial === this.openSerial) {
+					this.opening = false
+				}
+			}
+		},
+
+		/**
 		 * Spec §6.2: the server writes the file, the browser only supplies the
-		 * markdown. The chat stays in the browser and gets marked archived.
+		 * JSON document. The chat stays in the browser and gets marked archived.
 		 *
 		 * Only the conversation goes into the file — no profile, model or
-		 * system prompt. The archive is something to read back, and a page of
-		 * configuration above the first question is what made it hard to.
+		 * system prompt. The archive can be imported again and continued.
 		 */
 		async archive() {
 			const chat = this.activeChat
@@ -1883,17 +1987,17 @@ export const useChatStore = defineStore('chat', {
 					db.listAttachments(chatId),
 				])
 				const slug = archiveSlug(title, createdAt)
-				const markdown = archiveMarkdown(messages, records, slug)
-				if (markdown === '') {
+				const content = archiveChat(messages, records, { title, createdAt, slug })
+				if (content === '') {
 					return
 				}
 				const files = records.filter((record) => record.archive_name)
 
-				let payload = { title, markdown, created_at: createdAt }
+				let payload = { title, content, created_at: createdAt }
 				if (files.length > 0) {
 					payload = new FormData()
 					payload.append('title', title)
-					payload.append('markdown', markdown)
+					payload.append('content', content)
 					payload.append('created_at', createdAt)
 					payload.append('slug', slug)
 					payload.append('attachment_count', String(files.length))
